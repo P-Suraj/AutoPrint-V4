@@ -313,6 +313,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orders/{order_id}/pay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pay Order
+         * @description Starts (or continues) the online payment of a sent order and answers with the page to pay on. Safe to
+         *     call again: the same payment is continued, never a second one.
+         */
+        post: operations["payOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orders/{order_id}/payment/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Payment
+         * @description The customer is back from the payment page and no confirmation has arrived yet: the server asks the
+         *     payment service itself. The browser's word is never used (decision P-4).
+         */
+        post: operations["refreshPayment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orders/{order_id}/quote": {
         parameters: {
             query?: never;
@@ -736,7 +778,7 @@ export interface components {
          * JobStatus
          * @enum {string}
          */
-        JobStatus: "awaiting_approval" | "approved" | "printing" | "completed" | "failed" | "needs_attention" | "rejected" | "cancelled" | "expired";
+        JobStatus: "awaiting_approval" | "approved" | "printing" | "completed" | "failed" | "needs_attention" | "rejected" | "cancelled" | "expired" | "awaiting_payment";
         /** JobStatusResponse */
         JobStatusResponse: {
             /**
@@ -792,6 +834,10 @@ export interface components {
             page_count: number;
             /** Page Range */
             page_range: string | null;
+            /** @description paid: the order was paid online, collect nothing. not_required: collect at the counter */
+            payment_status?: components["schemas"]["PaymentStatus"] | null;
+            /** @description Set when this file's price is going back to the customer */
+            refund_status?: components["schemas"]["RefundStatus"] | null;
             status: components["schemas"]["JobStatus"];
         };
         /** LeaseResponse */
@@ -805,6 +851,11 @@ export interface components {
         /** OrderJobView */
         OrderJobView: {
             /**
+             * Amount Paise
+             * @description The price of this file
+             */
+            amount_paise?: number | null;
+            /**
              * Customer Message
              * @description Conservative wording. Never says 'printed'.
              */
@@ -816,6 +867,8 @@ export interface components {
              * Format: uuid
              */
             job_id: string;
+            /** @description Set when this file's price is going back to the customer */
+            refund_status?: components["schemas"]["RefundStatus"] | null;
             status: components["schemas"]["JobStatus"];
         };
         /**
@@ -838,8 +891,21 @@ export interface components {
              * Format: uuid
              */
             order_id: string;
+            /**
+             * Pay By
+             * @description Set while an online payment is awaited: pay before this time
+             */
+            pay_by?: string | null;
             payment_mode: components["schemas"]["PaymentMode"] | null;
             payment_status: components["schemas"]["PaymentStatus"] | null;
+            /**
+             * Refund Paise
+             * @description How much of the payment is going back or has gone back
+             * @default 0
+             */
+            refund_paise: number;
+            /** @description All refunds of this order taken together */
+            refund_status?: components["schemas"]["RefundStatus"] | null;
             /** Shop Name */
             shop_name: string;
             /** Short Code */
@@ -915,16 +981,42 @@ export interface components {
              */
             pair_code: string;
         };
+        /** PayResponse */
+        PayResponse: {
+            /**
+             * Checkout Url
+             * @description Send the customer's browser here to pay. Coming back from it proves nothing.
+             */
+            checkout_url: string;
+            /**
+             * Pay By
+             * Format: date-time
+             */
+            pay_by: string;
+        };
         /**
          * PaymentMode
          * @enum {string}
          */
         PaymentMode: "pay_at_counter" | "finflow";
         /**
+         * PaymentRefreshResponse
+         * @description The server asked the payment service itself. Only that answer, never the browser, marks an order paid.
+         */
+        PaymentRefreshResponse: {
+            payment_status: components["schemas"]["PaymentStatus"];
+        };
+        /**
          * PaymentStatus
          * @enum {string}
          */
         PaymentStatus: "not_required" | "pending" | "paid" | "failed" | "refunded";
+        /**
+         * PrintMode
+         * @description manual: the shopkeeper approves every request. auto: a request that is paid online prints by itself.
+         * @enum {string}
+         */
+        PrintMode: "manual" | "auto";
         /** PrintOptions */
         PrintOptions: {
             /**
@@ -1011,6 +1103,12 @@ export interface components {
             /** Simplex */
             simplex: components["schemas"]["Slab"][];
         };
+        /**
+         * RefundStatus
+         * @description What the customer and the shopkeeper are told about money going back. Not a SQL enumeration.
+         * @enum {string}
+         */
+        RefundStatus: "pending" | "refunded" | "failed";
         /** RegisterDocumentRequest */
         RegisterDocumentRequest: {
             /**
@@ -1137,6 +1235,12 @@ export interface components {
             color_available: boolean;
             /** Name */
             name: string;
+            /**
+             * Online Payments
+             * @description True when this shop is paid online before it prints
+             * @default false
+             */
+            online_payments: boolean;
         };
         /**
          * ShopSettings
@@ -1147,6 +1251,19 @@ export interface components {
             color?: components["schemas"]["RateTable"] | null;
             /** Color Enabled */
             color_enabled: boolean;
+            /**
+             * Online Payments
+             * @default false
+             */
+            online_payments: boolean;
+            /**
+             * Payments Available
+             * @description True once the shop's own payment account is linked; only then can online payments be switched on
+             * @default false
+             */
+            payments_available: boolean;
+            /** @default manual */
+            print_mode: components["schemas"]["PrintMode"];
             /**
              * Rate Card Version
              * @description Null when the shop has no price list yet
@@ -1166,6 +1283,10 @@ export interface components {
             color?: components["schemas"]["RateTable"] | null;
             /** Color Enabled */
             color_enabled?: boolean | null;
+            /** Online Payments */
+            online_payments?: boolean | null;
+            /** @description auto is only possible while online payments are on */
+            print_mode?: components["schemas"]["PrintMode"] | null;
             /** Shop Name */
             shop_name?: string | null;
         };
@@ -3294,6 +3415,270 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FinalizeDocumentResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Upgrade Required */
+            426: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    payOrder: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-order-secret": string;
+            };
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Upgrade Required */
+            426: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    refreshPayment: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-order-secret": string;
+            };
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaymentRefreshResponse"];
                 };
             };
             /** @description Bad Request */

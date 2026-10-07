@@ -2,6 +2,7 @@
 leftover V3 variable (SUPABASE_URL, DATABASE_URL, ...) can never be picked up by accident."""
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass, field
 
@@ -31,6 +32,19 @@ class Settings:
     maintenance_interval_seconds: int = 60
     environment: str = "development"
     allowed_origins: tuple[str, ...] = ()
+    finflow_backend: str = "off"                   # online payment: "off", "fake" (development, no real money) or "http"
+    finflow_url: str = ""
+    finflow_service_key: str = field(default="", repr=False)
+    finflow_webhook_secret: str = field(default="", repr=False)
+    finflow_environment: str = "sandbox"           # "sandbox" or "live"; a confirmation from the other one is never used
+
+    @property
+    def finflow_secret(self) -> str:
+        """The secret that signs the payment service's messages to us. The pretend service (backend "fake") may run
+        without one being set: it is then derived from the signing key, so nothing outside this process can know it."""
+        if self.finflow_webhook_secret or self.finflow_backend != "fake" or not self.signing_key:
+            return self.finflow_webhook_secret
+        return hashlib.sha256(f"finflow-webhook|{self.signing_key}".encode()).hexdigest()
 
     @property
     def limiter_secret(self) -> str:
@@ -57,6 +71,24 @@ class Settings:
                 raise ConfigError("local storage is for development and tests only")
             if "*" in self.allowed_origins or not self.allowed_origins:
                 raise ConfigError("AUTOPRINT_V4_ALLOWED_ORIGINS must list explicit origins in production")
+        if self.finflow_backend not in {"off", "fake", "http"}:
+            raise ConfigError("AUTOPRINT_V4_FINFLOW_BACKEND must be 'off', 'fake' or 'http'")
+        if self.finflow_environment not in {"sandbox", "live"}:
+            raise ConfigError("AUTOPRINT_V4_FINFLOW_ENVIRONMENT must be 'sandbox' or 'live'")
+        if self.finflow_backend == "fake":
+            if self.environment == "production":
+                raise ConfigError("the pretend payment service is for development and tests only")
+            if len(self.finflow_secret) < 32:
+                raise ConfigError("AUTOPRINT_V4_FINFLOW_WEBHOOK_SECRET (at least 32 characters) or AUTOPRINT_V4_SIGNING_KEY "
+                                  "is required for the pretend payment service")
+        if self.finflow_backend == "http":
+            local = self.finflow_url.startswith(("http://127.0.0.1", "http://localhost")) and self.environment != "production"
+            if not (self.finflow_url.startswith("https://") or local):
+                raise ConfigError("AUTOPRINT_V4_FINFLOW_URL must be an https address (http only for localhost, outside production)")
+            if not self.finflow_service_key:
+                raise ConfigError("AUTOPRINT_V4_FINFLOW_SERVICE_KEY is required for online payments")
+            if len(self.finflow_webhook_secret) < 32:
+                raise ConfigError("AUTOPRINT_V4_FINFLOW_WEBHOOK_SECRET must be at least 32 characters")
         return self
 
 
@@ -84,4 +116,9 @@ def load_settings(env: dict | None = None) -> Settings:
         background_maintenance=e.get("AUTOPRINT_V4_BACKGROUND_MAINTENANCE", "true").strip().lower() in {"1", "true", "yes"},
         environment=e.get("AUTOPRINT_V4_ENVIRONMENT", "development"),
         allowed_origins=_origins(e.get("AUTOPRINT_V4_ALLOWED_ORIGINS", "")),
+        finflow_backend=e.get("AUTOPRINT_V4_FINFLOW_BACKEND", "off").strip().lower(),
+        finflow_url=e.get("AUTOPRINT_V4_FINFLOW_URL", "").rstrip("/"),
+        finflow_service_key=e.get("AUTOPRINT_V4_FINFLOW_SERVICE_KEY", ""),
+        finflow_webhook_secret=e.get("AUTOPRINT_V4_FINFLOW_WEBHOOK_SECRET", ""),
+        finflow_environment=e.get("AUTOPRINT_V4_FINFLOW_ENVIRONMENT", "sandbox").strip().lower(),
     ).validate()

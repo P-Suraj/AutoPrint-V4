@@ -39,6 +39,7 @@ def test_enums_match_the_database(sql_type, py_enum):
     m = re.search(rf"CREATE TYPE ap\.{sql_type}\s+AS ENUM \((.*?)\);", sql_text(), re.S)
     assert m, f"enum {sql_type} not found in migrations"
     sql_values = re.findall(r"'([a-z_]+)'", m.group(1))
+    sql_values += re.findall(rf"ALTER TYPE ap\.{sql_type} ADD VALUE IF NOT EXISTS '([a-z_]+)'", sql_text())   # added later
     assert sql_values == [e.value for e in py_enum], f"{sql_type} differs between SQL and schemas.py"
 
 

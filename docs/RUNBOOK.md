@@ -69,3 +69,22 @@ Both commands are tested locally against a scratch database (7 Oct 2026). **Not 
   2. On GitHub: the repository, Releases, "Draft a new release", tag `vx.y.z`, attach `dist\AutoPrintSetup.exe` (this exact name) and the `.sha256.txt` file, Publish.
   3. Open the dashboard and press the button once to see that the download starts.
   The repository is public, so anyone with the link can download the installer; it holds no secrets (a shop is connected afterwards with the code on the dashboard).
+
+## 10. Online payments: trying them on this PC (built 7 October 2026; NOT live)
+
+Nothing here touches the live site, the live database or the installed Windows app. No real money: the payment page is a test page.
+
+1. Start the local database if it is not running (`docs/HANDOVER.md` section 6).
+2. `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py` (the shopkeeper approves each paid request) or `... run_local_demo.py auto` (a paid request prints by itself). It prints the customer page address (`http://127.0.0.1:5173/s/DEM001`) and writes the shopkeeper's dashboard link to `dist\LOCAL_DEMO.txt`. Leave the window open; Ctrl+C stops everything and removes the scratch database.
+3. Customer: open the customer page, choose a PDF, send, press "Pay", press "Pay (test)" or "Fail (test)" on the test page.
+4. Shopkeeper: open the link from `dist\LOCAL_DEMO.txt`; "Online payments" and "Print mode" are in "Prices and shop details".
+5. Windows app as a test copy (its own data folder, never the installed one), in a NEW PowerShell window:
+   ```
+   $env:AUTOPRINT_DATA_DIR = "F:\ap-local-data"
+   $env:AUTOPRINT_API_URL  = "http://127.0.0.1:8000"
+   & "C:\Program Files\dotnet\dotnet.exe" run --project F:\Projects\AutoPrint-V4\apps\desktop\src\AutoPrint.Desktop
+   ```
+   Type the code it shows into the dashboard ("Connect a computer"). It asks for a printer of its own: **a real printer means real paper**; choose "Microsoft Print to PDF" to try without paper. The scratch database is new on every start of the demo, so delete `F:\ap-local-data` and connect again after restarting it.
+6. A quick self-check with no clicking: `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py check` (sends, pays, cancels, checks the refund, prints PASS).
+
+When payments go live one day (not now): apply migrations 0022 and 0023, set the `AUTOPRINT_V4_FINFLOW_*` variables on the host, link the shop's account with `scripts\ap_remote.py payments CODE --link ID`, and the shopkeeper switches it on. Until an account is linked a shop cannot switch it on, and with the backend `off` (the default) the API refuses to.

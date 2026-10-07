@@ -131,7 +131,7 @@ def test_claim_of_a_job_whose_file_is_gone_waits_for_the_order_instead_of_deadlo
     cancelled, claimed = staged(db_url, db, order["order_id"], lambda conn: conn.call("claim_next_job", device, 300),
                                 "SELECT ap.cancel_order(%s)", (order["order_id"],))
     assert not isinstance(claimed, Exception), repr(claimed)
-    assert cancelled == {"result": "ok"} and claimed == {"result": "no_job"}
+    assert cancelled == {"result": "ok", "void_ref": None} and claimed == {"result": "no_job"}
     assert db.one("SELECT status FROM ap.jobs WHERE id = %s", (job,)) == "cancelled"
     assert db.one("SELECT status FROM ap.orders WHERE id = %s", (order["order_id"],)) == "cancelled"
     assert db.one("SELECT count(*) FROM ap.print_attempts WHERE job_id = %s", (job,)) == 0
@@ -144,7 +144,7 @@ def test_claim_of_a_printable_job_waits_for_a_cancel_in_progress_and_then_finds_
     assert db.call("approve_job", job, device)["result"] == "ok"
     cancelled, claimed = staged(db_url, db, order["order_id"], lambda conn: conn.call("claim_next_job", device, 300),
                                 "SELECT ap.cancel_order(%s)", (order["order_id"],))
-    assert cancelled == {"result": "ok"} and claimed == {"result": "no_job"}           # the cancel was first: nothing prints
+    assert cancelled == {"result": "ok", "void_ref": None} and claimed == {"result": "no_job"}           # the cancel was first: nothing prints
     assert db.one("SELECT count(*) FROM ap.print_attempts WHERE job_id = %s", (job,)) == 0
 
 

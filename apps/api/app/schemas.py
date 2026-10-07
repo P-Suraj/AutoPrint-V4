@@ -35,6 +35,17 @@ class PaymentStatus(str, Enum):
 class JobStatus(str, Enum):
     awaiting_approval = "awaiting_approval"; approved = "approved"; printing = "printing"; completed = "completed"
     failed = "failed"; needs_attention = "needs_attention"; rejected = "rejected"; cancelled = "cancelled"; expired = "expired"
+    awaiting_payment = "awaiting_payment"
+
+
+class RefundStatus(str, Enum):
+    """What the customer and the shopkeeper are told about money going back. Not a SQL enumeration."""
+    pending = "pending"; refunded = "refunded"; failed = "failed"
+
+
+class PrintMode(str, Enum):
+    """manual: the shopkeeper approves every request. auto: a request that is paid online prints by itself."""
+    manual = "manual"; auto = "auto"
 
 
 class AttemptStatus(str, Enum):
@@ -69,6 +80,7 @@ class ShopPublic(Strict):
     accepting_orders: bool
     agent_online: bool = Field(description="True when the shop's desktop app has checked in recently")
     color_available: bool = Field(default=True, description="False when the shop has said it does not print in colour")
+    online_payments: bool = Field(default=False, description="True when this shop is paid online before it prints")
 
 
 class Slab(Strict):
@@ -165,6 +177,8 @@ class OrderJobView(Strict):
     document_name: str
     status: JobStatus
     customer_message: str = Field(description="Conservative wording. Never says 'printed'.")
+    amount_paise: Optional[int] = Field(default=None, description="The price of this file")
+    refund_status: Optional[RefundStatus] = Field(default=None, description="Set when this file's price is going back to the customer")
 
 
 class OrderView(Strict):
@@ -178,6 +192,19 @@ class OrderView(Strict):
     amount_paise: Optional[int]
     can_cancel: bool
     jobs: list[OrderJobView]
+    pay_by: Optional[datetime] = Field(default=None, description="Set while an online payment is awaited: pay before this time")
+    refund_status: Optional[RefundStatus] = Field(default=None, description="All refunds of this order taken together")
+    refund_paise: int = Field(default=0, description="How much of the payment is going back or has gone back")
+
+
+class PayResponse(Strict):
+    checkout_url: str = Field(description="Send the customer's browser here to pay. Coming back from it proves nothing.")
+    pay_by: datetime
+
+
+class PaymentRefreshResponse(Strict):
+    """The server asked the payment service itself. Only that answer, never the browser, marks an order paid."""
+    payment_status: PaymentStatus
 
 
 class CancelOrderResponse(Strict):
@@ -251,6 +278,9 @@ class ShopSettings(Strict):
     rate_card_version: Optional[int] = Field(default=None, description="Null when the shop has no price list yet")
     bw: Optional[RateTable] = None
     color: Optional[RateTable] = None
+    payments_available: bool = Field(default=False, description="True once the shop's own payment account is linked; only then can online payments be switched on")
+    online_payments: bool = False
+    print_mode: PrintMode = PrintMode.manual
 
 
 class ShopSettingsUpdate(Strict):
@@ -259,6 +289,8 @@ class ShopSettingsUpdate(Strict):
     color_enabled: Optional[bool] = None
     bw: Optional[RateTable] = None
     color: Optional[RateTable] = None
+    online_payments: Optional[bool] = None
+    print_mode: Optional[PrintMode] = Field(default=None, description="auto is only possible while online payments are on")
 
 
 class ShopPairLookup(Strict):
@@ -312,6 +344,8 @@ class JobSummary(Strict):
     attempt_count: int = Field(description="How many print attempts this job has had; more than 1 means a human retried it")
     order_files: int = Field(default=1, description="How many files the customer sent in this order")
     order_total_paise: Optional[int] = Field(default=None, description="What to collect for the whole order")
+    payment_status: Optional[PaymentStatus] = Field(default=None, description="paid: the order was paid online, collect nothing. not_required: collect at the counter")
+    refund_status: Optional[RefundStatus] = Field(default=None, description="Set when this file's price is going back to the customer")
 
 
 class JobListResponse(Strict):

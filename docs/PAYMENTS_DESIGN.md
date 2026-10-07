@@ -364,3 +364,25 @@ Sources (all read 6 Oct 2026): [Render free tier](https://justinmckelvey.com/blo
 12. **Who changes a shop's two settings?** *Recommendation: the founder only, through the founder tool, for the pilot.*
 13. **P-6 and AUTO mode.** Physical printing is recorded on the founder's word, with no results in the repository, and the completion rule is still marked provisional (`docs/DECISIONS.md`, C-1). AUTO prints with nobody watching. *Recommendation: allow MANUAL with payments first; switch AUTO on for a shop only after that shop's printer has a recorded run of real prints and failure drills.*
 14. **An order whose total is Rs 0, or below the provider's minimum.** FinFlow refuses amounts below 1 paisa (`CreatePaymentIntentRequest.java`); the provider's minimum was not checked. *Recommendation: a zero total follows today's no-payment path even when online payments are ON.*
+
+---
+
+## 9. What was built on the AutoPrint side (7 October 2026, local only)
+
+Sections 1 to 8 are the design of 6 October and are left as written. This section says where the build differs. Evidence is in `docs/IMPLEMENTATION_STATUS.md` ("Online payments and print mode: local build"); the founder questions of section 8 that were answered are G-16 to G-26 in `docs/DECISIONS.md`.
+
+| Design | As built | Why |
+|---|---|---|
+| Payment states `refund_pending`, `refund_failed` (section 4) | Not added. The payment keeps `pending`, `paid`, `failed`, `refunded`; refunds are rows in `ap.refunds` (one per file, or one for a whole stray payment) with their own state | Since H-2 an order has several files and each can be refunded by itself; one state on the payment cannot say that |
+| "Every refund is the full amount" (notes under 4.4) | Refund per file; the payment becomes `refunded` when every file's price has gone back | H-2 |
+| Late capture: payment `paid` then `refund_pending` (path 2) | The payment stays `failed`; a whole-payment refund row is written (reason `late_payment` or `duplicate_payment`) and the customer sees "Rs X is being refunded" | Simpler, and the payment never looks paid to the print gate |
+| Payment rows in `ap.allowed_transitions` (AP-3) | Not added; the SQL functions enforce the moves. Five new JOB rows were added | Less to keep in step |
+| `ap.payment_events` with "result" | Columns `event_id`, `type`, `outcome`, `received_at`. A message whose reference is not known yet is NOT recorded and is answered 503 so it is sent again | A confirmation can overtake our own note of the reference |
+| Device "printer ready" flag in the poll (AP-9) | Not built. The Windows app does not claim while no usable printer is chosen; the server only knows whether a shop computer is on | Not in the contract; the app-side rule removes the failure |
+| Pay deadline: "check FinFlow once, then void" | The sweep closes the payment in the database; the intent is not voided at FinFlow by the sweep (it carries the same expiry). The customer's page asks the server to read the intent when they come back, also after the time ran out, so a lost confirmation is still found and refunded | The sweep runs inside PostgreSQL and cannot call out |
+| Founder only changes the two settings (question 12) | Founder links the account; the shopkeeper switches payments and print mode on the dashboard (G-22) | H-1 |
+| Section 6.1 step 9: poll says "needs approval after auto lapse" | Not a separate field: such a job is simply `awaiting_approval` with `payment_status` `paid` | Nothing else to tell the shopkeeper |
+
+Names in the code: SQL in `supabase/migrations/0023_online_payments.sql` (the rules are at the top of the file); the payment service interface, the real client and the pretend one in `apps/api/app/finflow.py`; routes `POST /v1/orders/{id}/pay`, `POST /v1/orders/{id}/payment/refresh`, `POST /v1/webhooks/finflow` in `apps/api/app/main.py`; settings `AUTOPRINT_V4_FINFLOW_BACKEND` (`off` by default, `fake`, `http`), `_FINFLOW_URL`, `_FINFLOW_SERVICE_KEY`, `_FINFLOW_WEBHOOK_SECRET`, `_FINFLOW_ENVIRONMENT`.
+
+What still stands between this and a real payment is unchanged: every FinFlow gap in section 3.1 (first FF-1, FF-2, FF-6: a checkout link, a shop's own account, the field names), somewhere for FinFlow to run (section 7, P-5), and a provider sandbox account. `HttpFinFlow` was written to section 5.1 and has never talked to FinFlow.

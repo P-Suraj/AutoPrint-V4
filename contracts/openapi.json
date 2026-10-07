@@ -442,7 +442,8 @@
           "needs_attention",
           "rejected",
           "cancelled",
-          "expired"
+          "expired",
+          "awaiting_payment"
         ],
         "title": "JobStatus",
         "type": "string"
@@ -553,6 +554,28 @@
             ],
             "title": "Page Range"
           },
+          "payment_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PaymentStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "paid: the order was paid online, collect nothing. not_required: collect at the counter"
+          },
+          "refund_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefundStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when this file's price is going back to the customer"
+          },
           "status": {
             "$ref": "#/components/schemas/JobStatus"
           }
@@ -593,6 +616,18 @@
       "OrderJobView": {
         "additionalProperties": false,
         "properties": {
+          "amount_paise": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The price of this file",
+            "title": "Amount Paise"
+          },
           "customer_message": {
             "description": "Conservative wording. Never says 'printed'.",
             "title": "Customer Message",
@@ -606,6 +641,17 @@
             "format": "uuid",
             "title": "Job Id",
             "type": "string"
+          },
+          "refund_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefundStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when this file's price is going back to the customer"
           },
           "status": {
             "$ref": "#/components/schemas/JobStatus"
@@ -673,6 +719,19 @@
             "title": "Order Id",
             "type": "string"
           },
+          "pay_by": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set while an online payment is awaited: pay before this time",
+            "title": "Pay By"
+          },
           "payment_mode": {
             "anyOf": [
               {
@@ -692,6 +751,23 @@
                 "type": "null"
               }
             ]
+          },
+          "refund_paise": {
+            "default": 0,
+            "description": "How much of the payment is going back or has gone back",
+            "title": "Refund Paise",
+            "type": "integer"
+          },
+          "refund_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefundStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "All refunds of this order taken together"
           },
           "shop_name": {
             "title": "Shop Name",
@@ -884,6 +960,27 @@
         "title": "PairStartResponse",
         "type": "object"
       },
+      "PayResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "checkout_url": {
+            "description": "Send the customer's browser here to pay. Coming back from it proves nothing.",
+            "title": "Checkout Url",
+            "type": "string"
+          },
+          "pay_by": {
+            "format": "date-time",
+            "title": "Pay By",
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkout_url",
+          "pay_by"
+        ],
+        "title": "PayResponse",
+        "type": "object"
+      },
       "PaymentMode": {
         "enum": [
           "pay_at_counter",
@@ -891,6 +988,20 @@
         ],
         "title": "PaymentMode",
         "type": "string"
+      },
+      "PaymentRefreshResponse": {
+        "additionalProperties": false,
+        "description": "The server asked the payment service itself. Only that answer, never the browser, marks an order paid.",
+        "properties": {
+          "payment_status": {
+            "$ref": "#/components/schemas/PaymentStatus"
+          }
+        },
+        "required": [
+          "payment_status"
+        ],
+        "title": "PaymentRefreshResponse",
+        "type": "object"
       },
       "PaymentStatus": {
         "enum": [
@@ -901,6 +1012,15 @@
           "refunded"
         ],
         "title": "PaymentStatus",
+        "type": "string"
+      },
+      "PrintMode": {
+        "description": "manual: the shopkeeper approves every request. auto: a request that is paid online prints by itself.",
+        "enum": [
+          "manual",
+          "auto"
+        ],
+        "title": "PrintMode",
         "type": "string"
       },
       "PrintOptions": {
@@ -1083,6 +1203,16 @@
         ],
         "title": "RateTable",
         "type": "object"
+      },
+      "RefundStatus": {
+        "description": "What the customer and the shopkeeper are told about money going back. Not a SQL enumeration.",
+        "enum": [
+          "pending",
+          "refunded",
+          "failed"
+        ],
+        "title": "RefundStatus",
+        "type": "string"
       },
       "RegisterDocumentRequest": {
         "additionalProperties": false,
@@ -1381,6 +1511,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "online_payments": {
+            "default": false,
+            "description": "True when this shop is paid online before it prints",
+            "title": "Online Payments",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1419,6 +1555,21 @@
           "color_enabled": {
             "title": "Color Enabled",
             "type": "boolean"
+          },
+          "online_payments": {
+            "default": false,
+            "title": "Online Payments",
+            "type": "boolean"
+          },
+          "payments_available": {
+            "default": false,
+            "description": "True once the shop's own payment account is linked; only then can online payments be switched on",
+            "title": "Payments Available",
+            "type": "boolean"
+          },
+          "print_mode": {
+            "$ref": "#/components/schemas/PrintMode",
+            "default": "manual"
           },
           "rate_card_version": {
             "anyOf": [
@@ -1483,6 +1634,28 @@
               }
             ],
             "title": "Color Enabled"
+          },
+          "online_payments": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Online Payments"
+          },
+          "print_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrintMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "auto is only possible while online payments are on"
           },
           "shop_name": {
             "anyOf": [
@@ -4368,6 +4541,332 @@
           }
         },
         "summary": "Finalize Document",
+        "tags": [
+          "customer"
+        ]
+      }
+    },
+    "/v1/orders/{order_id}/pay": {
+      "post": {
+        "description": "Starts (or continues) the online payment of a sent order and answers with the page to pay on. Safe to\ncall again: the same payment is continued, never a second one.",
+        "operationId": "payOrder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-order-secret",
+            "required": true,
+            "schema": {
+              "title": "X-Order-Secret",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "426": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Upgrade Required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Pay Order",
+        "tags": [
+          "customer"
+        ]
+      }
+    },
+    "/v1/orders/{order_id}/payment/refresh": {
+      "post": {
+        "description": "The customer is back from the payment page and no confirmation has arrived yet: the server asks the\npayment service itself. The browser's word is never used (decision P-4).",
+        "operationId": "refreshPayment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-order-secret",
+            "required": true,
+            "schema": {
+              "title": "X-Order-Secret",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentRefreshResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "426": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Upgrade Required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Refresh Payment",
         "tags": [
           "customer"
         ]

@@ -134,3 +134,31 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 **Update, 7 October night (3):** the 4.0.6 source is merged into `main` and pushed (founder said "deploy"). It changes only the Windows app; the website code is the same. Still to do by the founder: publish release `v4.0.6` with `dist\AutoPrintSetup.exe`, then steps 4 and 5 above.
 
 **Update, 7 October night (4):** migration **0021** (files deleted when their job is done, decision H-9) is written and tested on branch `wip/2026-10-07-delete-when-done`, not deployed. To put it live: say "deploy" (merge and push), then `PY scripts\ap_remote.py migrate`, then `status`. After that, send a test print and look at the `print-documents` bucket a minute or two later: the file should be gone. Also still to do: add the GitHub secret `AUTOPRINT_MAINTENANCE_TOKEN` so files are cleaned up even when no shop computer is on.
+
+## ONLINE PAYMENTS, 7 October 2026 (night): read this before touching payments or deploying anything
+
+**Do not push or deploy this work until the founder says so (decision H-11).** He has sent the live links to the university's authorities, who are looking at the software to decide on a pilot in the university print shop. `main` on GitHub and the live site must stay as they are.
+
+- **Where the work is:** branch `wip/2026-10-07-payments`, local only, never pushed. It contains migrations 0022 and 0023, the API payment routes with a pretend payment service, the website pay flow, and the Windows app 4.0.7 source. Evidence: `docs/IMPLEMENTATION_STATUS.md`, section "Online payments and print mode: local build". Decisions: H-10 to H-12 and G-15 to G-26. How it differs from the design: `docs/PAYMENTS_DESIGN.md` section 9.
+- **What is live:** `main` at merge commit `d61fd75` (migration 0021's file is in it; website code unchanged). **Live database: 0021 is NOT applied until the founder runs `migrate`.**
+- **No real money can move.** FinFlow cannot take a payment (design section 3.1). Everything is tested against the pretend service. Every shop has online payments off, and it cannot be switched on without a linked account and a configured backend.
+
+### Try it on this PC
+`apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py` (or `... auto`, or `... check`). Steps for the customer page, the dashboard and the Windows app test copy are in `docs/RUNBOOK.md` section 10.
+
+### Next steps, in order
+1. **Founder:** `PY scripts\ap_remote.py migrate`, then `PY scripts\ap_remote.py status` (applies 0021 live: files are deleted once printed). Then send a test print and look at the `print-documents` bucket a minute or two later. This changes how long files are kept on the live system; if he would rather the authorities see no change at all, it can wait.
+2. **Founder:** run the local demo and click through a test payment in MANUAL and in AUTO; say what should change (wording, timers, who may switch payments on).
+3. **Founder decisions still open:** where FinFlow runs (P-5; nothing found is free, card-less and always on), how a shop's own payment account is linked (design question 2), who bears the provider's charge on a refund (question 4), when AUTO may be switched on for a real shop (question 13).
+4. **Model, when asked:** try the Windows app test copy against the local demo (approve a paid request, reject one and watch the refund, AUTO); `scripts/ap_report.py` should print the `online_payments` block; the open points listed in the status file.
+5. **The real blocker for real payments is FinFlow** (`F:\Projects\finflow`, a separate project): gaps FF-1 (no checkout link), FF-2 (one provider account for everything, P-1 needs one per shop), FF-6 (field names), then FF-5, FF-7, FF-8, FF-11 before AUTO can be trusted with money, then hosting and a provider sandbox account. `HttpFinFlow` in `apps/api/app/finflow.py` must be checked against FinFlow once it can be run.
+6. **Going live later (only on the founder's word):** merge the branch, push, `migrate` (0022, 0023), set the `AUTOPRINT_V4_FINFLOW_*` variables on the host, build and publish the 4.0.7 installer, link a shop with `ap_remote.py payments`.
+7. Earlier lists above still stand: publish release `v4.0.6` with `dist\AutoPrintSetup.exe`, the GitHub secret `AUTOPRINT_MAINTENANCE_TOKEN`, physical certification.
+
+### Working notes from this session
+- A new enumeration value needs its own migration file (0022): PostgreSQL does not let it be used in the transaction that adds it, and each file is one transaction. `test_contract.py` now also reads `ALTER TYPE ... ADD VALUE`.
+- Three sub-agents with separate folders (`apps/web`, `apps/desktop`, `apps/api`) worked at once without clashes; the lead wrote the migrations and the contract (`schemas.py`, `contracts/`) FIRST so all three built on the same contract.
+- The Bash tool breaks on heredocs that contain apostrophes; write a script file and run it.
+- A Python script whose output goes to a file does not show `print` until it is flushed; `run_local_demo.py` flushes its addresses.
+- The Windows app's 4.0.6 release reports itself as 4.0.4 (fixed in the 4.0.7 source).
+- `test_migrate_endpoint.py` names `0023_online_payments`; update it with the next migration.

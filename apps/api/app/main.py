@@ -8,6 +8,7 @@ become the error envelope through the catalog, and nothing secret is ever logged
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import logging
 import re
@@ -15,21 +16,24 @@ import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Optional
-from uuid import UUID, uuid4
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 import psycopg2
-from fastapi import APIRouter, FastAPI, Header, Request, Response
+from fastapi import APIRouter, BackgroundTasks, FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
 
 from app import schemas as s
 from app import report as reports
 from app.db import Database, InvalidText, PoolBusy, check_text, sha256_hex
 from app.email_auth import EmailAuth, EmailAuthError, make_email_auth
 from app.errors import CATALOG, SQL_RESULT_MAP, SQL_SUCCESS
+from app.finflow import DEAD, FakeFinFlow, FinFlow, FinFlowError, Intent, OffFinFlow, make_finflow, verify_signature
 from app.pdf_validation import PdfRejected, validate_pdf
 from app.pricing import PricingError, price_job, validate_rules
 from app.settings import Settings, load_settings
@@ -49,6 +53,14 @@ REPORT_STATEMENT_TIMEOUT_MS = 25_000     # founder reports read many rows; still
 # Whether shop "s" prints in colour. Read through to_jsonb so the statement also runs on a database without
 # migration 0020 (no such column yet): there every shop prints in colour, as before.
 COLOR_ENABLED = "COALESCE((to_jsonb(s)->>'color_enabled')::boolean, true)"
+# Whether shop "s" is paid online before it prints: switched on, and its own payment account linked. Read the same
+# way, so the statement also runs on a database without migration 0023: there no shop takes payment online.
+ONLINE_PAYMENTS = "COALESCE((to_jsonb(s)->>'online_payments')::boolean AND to_jsonb(s)->>'finflow_merchant_id' IS NOT NULL, false)"
+# Idempotency keys sent to the payment service are made from our own ids with this fixed namespace, so asking
+# again for the same payment attempt or the same refund always sends the same key.
+PAYMENT_KEYS = UUID("6f1d3c52-8a0e-5b7b-9d55-41f0a6c2e9b1")
+WEBHOOK_MAX_AGE = timedelta(hours=24)      # wide: the payment service sends the same body again when it retries
+WEBHOOK_MAX_AHEAD = timedelta(minutes=5)
 
 
 class ApiException(Exception):
@@ -68,6 +80,61 @@ def check(result: dict) -> dict:
     raise ApiException(SQL_RESULT_MAP.get(code, "internal_error"))
 
 
+def as_uuid(value: Any) -> Optional[UUID]:
+    try:
+        return UUID(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def as_paise(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2 ** 31 else None
+
+
+def as_text(value: Any, longest: int = 200) -> Optional[str]:
+    """A value from the payment service as text the database can store, or None. What is None can never match our
+    own record, so the SQL function then refuses it as a mismatch instead of failing on it."""
+    if not isinstance(value, str) or not 0 < len(value) <= longest:
+        return None
+    try:
+        check_text(value)
+    except InvalidText:
+        return None
+    return value
+
+
+def as_time(value: Any) -> Optional[datetime]:
+    """occurred_at of a payment message: ISO text (a time with no zone is taken as UTC) or seconds since 1970."""
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return datetime.fromtimestamp(value, timezone.utc)
+        when = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except (ValueError, OverflowError, OSError):
+        return None
+    return when if when is None or when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+CHECKOUT_STYLE = ("body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#f4f4f1;color:#1c1c1a}"
+                  "main{max-width:22rem;margin:0 auto;padding:2rem 1.25rem}"
+                  ".test{background:#1c1c1a;color:#fff;font-weight:600;letter-spacing:.04em;padding:.5rem .75rem;border-radius:.5rem;text-align:center}"
+                  "h1{font-size:2.25rem;margin:1.5rem 0 .25rem}p{margin:.25rem 0 1.5rem;color:#55554f}"
+                  "button{display:block;width:100%;font:inherit;font-weight:600;padding:.9rem;margin:.75rem 0;border-radius:.6rem;"
+                  "border:1px solid #1c1c1a;background:#1c1c1a;color:#fff}button.quiet{background:transparent;color:#1c1c1a}"
+                  "a{color:inherit}")
+
+
+def checkout_page(amount_paise: int, body: str) -> HTMLResponse:
+    """The page of the pretend payment service. Self-contained: no script, no outside file. Its own content rule
+    names no form target on purpose, so the two buttons may post here and be sent on to the website, which is on
+    another address."""
+    page = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex\">"
+            f"<title>Test payment</title><style>{CHECKOUT_STYLE}</style></head><body><main>"
+            "<div class=\"test\">TEST PAYMENT, no real money</div>"
+            f"<h1>Rs {amount_paise // 100}.{amount_paise % 100:02d}</h1>{body}</main></body></html>")
+    return HTMLResponse(page, headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+
+
 def make_storage(settings: Settings) -> Storage:
     if settings.storage_backend == "local":
         return LocalStorage(settings.local_storage_dir, settings.public_base_url, settings.signing_key,
@@ -76,12 +143,47 @@ def make_storage(settings: Settings) -> Storage:
                            settings.upload_url_ttl_seconds, settings.download_url_ttl_seconds)
 
 
-def run_maintenance_once(db: Database, storage: Storage) -> dict:
+def run_maintenance_once(db: Database, storage: Storage, finflow: Optional[FinFlow] = None) -> dict:
     """Idempotent and safe to run from several callers at once. Called every minute by the API process, by the
     scheduled workflow, and directly by tests."""
     swept = db.call("sweep")
     deleted, failed = delete_due_documents(db, storage)
-    return {**swept, "documents_deleted": deleted, "documents_failed": failed}
+    try:
+        refunds_sent, refunds_failed = send_pending_refunds(db, finflow)
+    except Exception as exc:                         # refunds are tried again on the next run; the rest is done
+        refunds_sent, refunds_failed = 0, 0
+        log.error("sending refunds failed: %s", type(exc).__name__)
+    return {**swept, "documents_deleted": deleted, "documents_failed": failed,
+            "refunds_sent": refunds_sent, "refunds_failed": refunds_failed}
+
+
+def send_pending_refunds(db: Database, finflow: Optional[FinFlow], limit: int = 10) -> tuple[int, int]:
+    """Asks the payment service for every refund the database has decided on and not yet sent. Returns (sent, failed).
+
+    Does nothing at all while online payment is switched off: no statement, no call. The key and the cancellation
+    id are made from our refund id, so asking twice (two callers at once, or again after a lost answer) can never
+    refund twice. A refund that cannot be sent is counted, logged by its id only, and tried again on the next run
+    (the database gives up after 30 tries and leaves it to a person); it must not stop the ones behind it."""
+    if finflow is None or isinstance(finflow, OffFinFlow):
+        return 0, 0
+    sent = failed = 0
+    for refund_id, payment_ref, amount_paise, reason in db.rows(
+            "SELECT refund_id, payment_ref, amount_paise, reason FROM ap.refunds_to_send(%s)", (limit,)):
+        try:
+            try:
+                ref = finflow.create_refund(idempotency_key=str(uuid5(PAYMENT_KEYS, f"refund:{refund_id}")), payment_id=payment_ref,
+                                            cancellation_id=str(refund_id), amount_paise=amount_paise, reason=reason)
+            except Exception as exc:
+                ref = None
+                log.error("could not send refund %s: %s", refund_id, type(exc).__name__)
+            db.call("refund_sent", refund_id, ref)
+            sent, failed = sent + (ref is not None), failed + (ref is None)
+        except Exception as exc:
+            failed += 1
+            log.error("could not record refund %s: %s", refund_id, type(exc).__name__)
+    if isinstance(finflow, FakeFinFlow) and not finflow.hold:
+        finflow.flush()                              # the pretend service confirms its refunds at once
+    return sent, failed
 
 
 def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tuple[int, int]:
@@ -103,7 +205,8 @@ def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tu
     return deleted, failed
 
 
-def create_app(settings: Optional[Settings] = None, *, contract_only: bool = False, email_auth: Optional[EmailAuth] = None) -> FastAPI:
+def create_app(settings: Optional[Settings] = None, *, contract_only: bool = False, email_auth: Optional[EmailAuth] = None,
+               finflow: Optional[FinFlow] = None) -> FastAPI:
     """contract_only builds the routes without a database; used to export contracts/openapi.json."""
     db: Optional[Database] = None
     storage: Optional[Storage] = None
@@ -114,6 +217,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         db = Database(settings.database_url)
         storage = make_storage(settings)
         email_auth = email_auth or make_email_auth(settings.supabase_url, settings.supabase_publishable_key)
+        finflow = finflow or make_finflow(settings)
+    payments_on = finflow is not None and not isinstance(finflow, OffFinFlow)     # False: nothing is ever sent to it
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -122,7 +227,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             def loop():
                 while not stop.wait(settings.maintenance_interval_seconds):
                     try:
-                        run_maintenance_once(db, storage)
+                        run_maintenance_once(db, storage, finflow)
                     except Exception:
                         log.exception("maintenance failed")
             thread = threading.Thread(target=loop, name="maintenance", daemon=True)
@@ -204,6 +309,82 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if found is None or str(found) != str(order_id):
             raise ApiException("order_not_found")          # same answer for "wrong secret" and "no such order"
 
+    def refunds_soon(background: BackgroundTasks) -> None:
+        """After a reject, a "did not print" or a cancel: ask the payment service for the refund as soon as the answer
+        has gone out, so the shopkeeper and the customer see "refund in progress" without waiting for the next
+        maintenance run. Best effort: it cannot fail or slow the request, and whatever it does not manage the
+        maintenance run sends. Nothing at all while online payment is off."""
+        if payments_on:
+            background.add_task(refunds_now)
+
+    def refunds_now() -> None:
+        try:
+            send_pending_refunds(db, finflow)
+        except Exception as exc:
+            log.error("sending refunds failed: %s", type(exc).__name__)
+
+    def record_intent(intent: Intent) -> None:
+        """Writes down what the payment service itself answered when we read a payment from it: captured, or ended
+        without money. Every value comes from that answer, never from the browser (decision P-4), and the SQL function
+        decides whether it is the payment we asked for. The event id is made from the payment's id, so reading the
+        same payment again changes nothing."""
+        if intent.environment != settings.finflow_environment:
+            log.error("payment mismatch: a payment from the other environment was not used")
+            return
+        if intent.status == "captured":
+            db.call("payment_captured", f"read:{intent.id}:captured", intent.id, as_uuid(intent.order_id), as_uuid(intent.quote_id),
+                    as_paise(intent.amount_paise), as_text(intent.currency), as_text(intent.merchant_id))
+        elif intent.status in DEAD:
+            db.call("payment_failed", f"read:{intent.id}:failed", intent.id)
+
+    def finflow_event(raw: bytes, signature: str, header_event_id: str) -> int:
+        """One message from the payment service. Returns the HTTP status to answer with. The HTTP route and the
+        pretend service's own delivery both come through here, so a test message is checked exactly like a real one.
+
+        The steps of docs/PAYMENTS_DESIGN.md section 5.2, in order. 401: not from the payment service, nothing else
+        happens. 400: the header names another message, or the message is too old or from the future. 503: about a
+        payment whose reference we have not written down yet, send it again. 200: everything else, including what
+        was understood and deliberately not used. The body, the signature and the secret are never logged."""
+        if not verify_signature(settings.finflow_secret, raw, signature):
+            log.warning("payment message refused: wrong or missing signature")
+            return 401
+        try:
+            body = json.loads(raw)
+            payload = body["payload"]
+            event_id, event_type, when = as_text(body["event_id"]), as_text(body["event_type"]), as_time(body["occurred_at"])
+            if not isinstance(payload, dict) or event_id is None or event_type is None or when is None:
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            log.warning("payment message ignored: malformed")       # it will never get better: do not ask for it again
+            return 200
+        now = datetime.now(timezone.utc)
+        if header_event_id != event_id or not now - WEBHOOK_MAX_AGE <= when <= now + WEBHOOK_MAX_AHEAD:
+            log.warning("payment message refused: wrong event id header or outside the time window (%s)", event_type)
+            return 400
+        environment = payload.get("environment")
+        # FinFlow's refund messages differ between emitters and may not name the environment; a payment message must
+        if environment != settings.finflow_environment and not (environment is None and event_type.startswith("refund.")):
+            log.error("payment mismatch: a message from the other environment was not used (%s)", event_type)
+            return 200
+        payment_ref = as_text(payload.get("payment_id"), 100)
+        if event_type == "payment.captured" and payment_ref:
+            res = db.call("payment_captured", event_id, payment_ref, as_uuid(payload.get("external_order_id")),
+                          as_uuid(payload.get("external_quote_id")), as_paise(payload.get("amount_paise")),
+                          as_text(payload.get("currency")), as_text(payload.get("merchant_id")))
+        elif event_type == "payment.failed" and payment_ref:
+            res = db.call("payment_failed", event_id, payment_ref)
+        elif event_type in ("refund.succeeded", "refund.failed"):
+            # found by the payment service's reference, or by our own refund id, which we sent as the cancellation id
+            refund_ref, ours = as_text(payload.get("refund_id"), 100), as_uuid(payload.get("external_cancellation_id"))
+            if refund_ref is None and ours is None:
+                return 200
+            res = db.call("refund_result", event_id, refund_ref, ours, event_type == "refund.succeeded")
+        else:
+            return 200                                        # a kind of message we do not act on
+        if res.get("mismatch"):
+            log.error("payment mismatch: a confirmation did not match our record and was not used")
+        return 503 if res.get("result") == "try_again" else 200
+
     customer = APIRouter(prefix="/v1", tags=["customer"], responses=ERR)
     agent = APIRouter(prefix="/v1/agent", tags=["shop-agent"], responses=ERR)
 
@@ -213,12 +394,12 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         code = shop_code.strip().upper()
         row = db.one(                                         # one round trip: the shop and whether a computer is online
             "SELECT s.name, s.is_active, EXISTS (SELECT 1 FROM ap.devices d WHERE d.shop_id = s.id AND d.status = 'active' "
-            f"AND d.last_seen_at > now() - make_interval(secs => %s)), {COLOR_ENABLED} FROM ap.shops s WHERE s.code = %s",
-            (settings.agent_online_seconds, code))
+            f"AND d.last_seen_at > now() - make_interval(secs => %s)), {COLOR_ENABLED}, {ONLINE_PAYMENTS} "
+            "FROM ap.shops s WHERE s.code = %s", (settings.agent_online_seconds, code))
         if row is None:
             raise ApiException("shop_not_found")
         return s.ShopPublic(code=code, name=row[0], accepting_orders=bool(row[1]), agent_online=bool(row[2]),
-                            color_available=bool(row[3]))
+                            color_available=bool(row[3]), online_payments=bool(row[4]))
 
     @customer.get("/shops/{shop_code}/rates", response_model=s.RateCardPublic, operation_id="getShopRates")
     def get_rates(shop_code: str, response: Response):
@@ -427,10 +608,99 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         return s.SubmitOrderResponse(order_id=order_id, job_ids=res["job_ids"], approval_expires_at=res["expires_at"],
                                      payment_mode=pay[0], payment_status=pay[1], amount_paise=pay[2])
 
+    @customer.post("/orders/{order_id}/pay", response_model=s.PayResponse, operation_id="payOrder")
+    def pay_order(order_id: UUID, request: Request, x_order_secret: str = Header(...)):
+        """Starts (or continues) the online payment of a sent order and answers with the page to pay on. Safe to
+        call again: the same payment is continued, never a second one."""
+        # One round trip: the limit (30 per 10 minutes per address), the secret, then the start of the payment, which
+        # is not attempted while this API has no payment service.
+        gate = ("SELECT CASE WHEN ap.rate_hit(%s, 600, 30) IS NOT TRUE THEN jsonb_build_object('refused', 'rate_limited') "
+                "WHEN ap.order_for_secret(%s) IS DISTINCT FROM %s THEN jsonb_build_object('refused', 'order_not_found') ")
+        params = (limit_bucket(request, "pay"), sha256_hex(x_order_secret), order_id)
+        if payments_on:
+            row = in_one_trip(gate + "ELSE ap.payment_start(%s, %s) END", params + (order_id, settings.agent_online_seconds))
+        else:
+            row = in_one_trip(gate + "ELSE jsonb_build_object('refused', 'payments_unavailable') END", params)
+        if row is None:                                       # the steps one by one
+            limit(request, "pay", 30, 600)
+            authorize_order(order_id, x_order_secret)
+            if not payments_on:
+                raise ApiException("payments_unavailable")
+            started = db.call("payment_start", order_id, settings.agent_online_seconds)
+        elif "refused" in row[0]:
+            raise ApiException(row[0]["refused"])
+        else:
+            started = row[0]
+        for last_try in (False, True):
+            check(started)
+            # The key is made from the payment and the attempt number, so asking again for the same attempt reaches
+            # the same payment at the payment service. The hash stands for exactly what was priced.
+            quote = {"quote_id": started["quote_id"], "amount_paise": started["amount_paise"], "items": started["quote_items"]}
+            try:
+                intent = finflow.create_intent(
+                    idempotency_key=str(uuid5(PAYMENT_KEYS, f"payment:{started['payment_id']}:{started['attempt']}")),
+                    order_id=str(order_id), quote_id=started["quote_id"],
+                    quote_hash=hashlib.sha256(json.dumps(quote, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+                    merchant_id=started["merchant_id"], amount_paise=started["amount_paise"],
+                    expires_at=datetime.fromisoformat(started["pay_by"]), return_url=f"{settings.web_base_url}/o/{order_id}?from=payment")
+            except FinFlowError:
+                # nothing was changed that stops a later try: the attempt stays open and the same key is sent again
+                log.error("the payment service could not open a payment")
+                raise ApiException("payments_unavailable") from None
+            check(db.call("payment_attach", order_id, started["attempt"], intent.id))
+            if intent.status == "created":
+                if not intent.checkout_url:                   # nowhere to send the customer (FinFlow gap FF-1)
+                    log.error("the payment service gave no page to pay on")
+                    raise ApiException("payments_unavailable")
+                return s.PayResponse(checkout_url=intent.checkout_url, pay_by=started["pay_by"])
+            # This attempt has already ended at the payment service and its message has not reached us yet. Write that
+            # down, then start once more: a failed attempt gets a new one, a paid order answers "payment_not_needed".
+            record_intent(intent)
+            if not last_try:
+                started = db.call("payment_start", order_id, settings.agent_online_seconds)
+        raise ApiException("payments_unavailable")
+
+    @customer.post("/orders/{order_id}/payment/refresh", response_model=s.PaymentRefreshResponse, operation_id="refreshPayment")
+    def refresh_payment(order_id: UUID, request: Request, x_order_secret: str = Header(...)):
+        """The customer is back from the payment page and no confirmation has arrived yet: the server asks the
+        payment service itself. The browser's word is never used (decision P-4)."""
+        # One round trip: the limit (20 per 10 minutes per order), the secret, then the payment as we know it.
+        read = "(SELECT jsonb_build_object('mode', p.mode, 'status', p.status, 'ref', p.external_ref) FROM ap.payments p WHERE p.order_id = %s)"
+        row = in_one_trip(
+            "SELECT CASE WHEN ap.rate_hit(%s, 600, 20) IS NOT TRUE THEN jsonb_build_object('refused', 'rate_limited') "
+            "WHEN ap.order_for_secret(%s) IS DISTINCT FROM %s THEN jsonb_build_object('refused', 'order_not_found') "
+            f"ELSE {read} END",
+            (limit_bucket(request, "pay-refresh", str(order_id), False), sha256_hex(x_order_secret), order_id, order_id))
+        if row is None:                                       # the steps one by one
+            limit(request, "pay-refresh", 20, 600, scope=str(order_id), by_address=False)
+            authorize_order(order_id, x_order_secret)
+            pay = db.one(f"SELECT {read}", (order_id,))[0]
+        else:
+            pay = row[0]
+        if pay is None:                                       # not sent to the shop yet: there is no payment
+            raise ApiException("payment_not_needed")
+        if "refused" in pay:
+            raise ApiException(pay["refused"])
+        # "failed" is asked about too: an order that ran out of time may still have been paid, and then the money
+        # has to be found so that it can go back
+        if payments_on and pay["mode"] == "finflow" and pay["status"] in ("pending", "failed") and pay["ref"]:
+            try:
+                record_intent(finflow.get_intent(pay["ref"]))
+                pay = db.one(f"SELECT {read}", (order_id,))[0]
+            except FinFlowError:                              # not the customer's problem: answer with what we know
+                log.error("the payment service could not be asked about a payment")
+        return s.PaymentRefreshResponse(payment_status=pay["status"])
+
     @customer.post("/orders/{order_id}/cancel", response_model=s.CancelOrderResponse, operation_id="cancelOrder")
-    def cancel_order(order_id: UUID, x_order_secret: str = Header(...)):
+    def cancel_order(order_id: UUID, background: BackgroundTasks, x_order_secret: str = Header(...)):
         authorize_order(order_id, x_order_secret)
-        check(db.call("cancel_order", order_id))
+        res = check(db.call("cancel_order", order_id))
+        if res.get("void_ref") and payments_on:               # a payment was still open: close it there too
+            try:
+                finflow.void_intent(res["void_ref"])
+            except Exception as exc:                          # money that still arrives for it is sent back (ap.payment_captured)
+                log.error("could not close the payment of a cancelled order: %s", type(exc).__name__)
+        refunds_soon(background)
         return s.CancelOrderResponse(order_id=order_id, status=s.OrderStatus.cancelled)
 
     @customer.get("/orders/{order_id}", response_model=s.OrderView, operation_id="getOrder")
@@ -443,8 +713,11 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             order_id=order_id, short_code=v["short_code"], shop_name=v["shop_name"], status=v["status"],
             approval_expires_at=v["approval_expires_at"], payment_mode=v["payment_mode"], payment_status=v["payment_status"],
             amount_paise=v["amount_paise"], can_cancel=v["can_cancel"],
+            # the payment keys come from migration 0023; a database without it answers as before
+            pay_by=v.get("pay_by"), refund_status=v.get("refund_status"), refund_paise=v.get("refund_paise") or 0,
             jobs=[s.OrderJobView(job_id=j["job_id"], document_name=j["document_name"], status=j["status"],
-                                 customer_message=CUSTOMER_MESSAGE[s.JobStatus(j["status"])]) for j in v["jobs"]])
+                                 customer_message=CUSTOMER_MESSAGE[s.JobStatus(j["status"])],
+                                 amount_paise=j.get("amount_paise"), refund_status=j.get("refund_status")) for j in v["jobs"]])
 
     # ------------------------------------------------------------ shop desktop app (X-Device-Id + X-Device-Secret)
     def device(x_device_id: UUID, x_device_secret: str) -> UUID:
@@ -484,6 +757,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if res.get("swept"):
             try:
                 delete_due_documents(db, storage, limit=10)   # at most once a minute, a few objects
+                send_pending_refunds(db, finflow)             # nothing at all while online payment is off
             except Exception as exc:                          # cleanup is retried later; the shop's queue must still arrive
                 log.error("cleanup after poll failed: %s", type(exc).__name__)
         return s.JobListResponse(shop_code=res["shop_code"], shop_name=res["shop_name"], jobs=res["jobs"])
@@ -501,15 +775,20 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         return s.JobStatusResponse(job_id=job_id, status=s.JobStatus.approved)
 
     @agent.post("/jobs/{job_id}/reject", response_model=s.JobStatusResponse, operation_id="rejectJob")
-    def reject(job_id: UUID, body: s.RejectRequest, x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):
+    def reject(job_id: UUID, body: s.RejectRequest, background: BackgroundTasks,
+               x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):
         device(x_device_id, x_device_secret)
         check(db.call("reject_job", job_id, x_device_id, body.reason))
+        refunds_soon(background)
         return s.JobStatusResponse(job_id=job_id, status=s.JobStatus.rejected)
 
     @agent.post("/jobs/{job_id}/resolve", response_model=s.JobStatusResponse, operation_id="resolveJob")
-    def resolve(job_id: UUID, body: s.ResolveRequest, x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):
+    def resolve(job_id: UUID, body: s.ResolveRequest, background: BackgroundTasks,
+                x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):
         device(x_device_id, x_device_secret)
         res = check(db.call("resolve_job", job_id, x_device_id, body.resolution.value, body.note))
+        if body.resolution == s.Resolution.failed:            # "did not print": a paid file's price goes back
+            refunds_soon(background)
         return s.JobStatusResponse(job_id=job_id, status=res["job_status"])
 
     @agent.post("/claim", response_model=s.ClaimResponse, operation_id="claimNextJob")
@@ -609,7 +888,11 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         return s.ShopSettings(shop_code=res["shop_code"], shop_name=res["shop_name"], color_enabled=res["color_enabled"],
                               rate_card_version=res.get("rate_card_version") if rules else None,
                               bw=s.RateTable(**rules["bw"]) if rules else None,
-                              color=s.RateTable(**rules["color"]) if rules else None)
+                              color=s.RateTable(**rules["color"]) if rules else None,
+                              # from migration 0023. "Available" also needs this API to have a payment service:
+                              # without one the switch could only ever answer "payments_unavailable"
+                              payments_available=bool(res.get("payments_available")) and payments_on,
+                              online_payments=bool(res.get("online_payments")), print_mode=res.get("print_mode") or "manual")
 
     @shop.get("/settings", response_model=s.ShopSettings, operation_id="shopSettings")
     def shop_settings(x_shop_key: str = Header(...)):
@@ -632,7 +915,14 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 validate_rules(rules)
             except PricingError:
                 raise ApiException("invalid_items") from None
-        return shop_settings_view(check(db.call("shop_settings_update", sha256_hex(x_shop_key), name, body.color_enabled, rules)))
+        args = [sha256_hex(x_shop_key), name, body.color_enabled, rules]
+        if body.online_payments is not None or body.print_mode is not None:
+            # the two newer arguments are sent only when asked for, so every other change still works on a database
+            # without migration 0023
+            if body.online_payments and not payments_on:
+                raise ApiException("payments_unavailable")
+            args += [body.online_payments, body.print_mode.value if body.print_mode else None]
+        return shop_settings_view(check(db.call("shop_settings_update", *args)))
 
     @shop.get("/pair/{pair_code}", response_model=s.ShopPairLookup, operation_id="shopPairLookup")
     def shop_pair_lookup(pair_code: str, x_shop_key: str = Header(...)):
@@ -682,6 +972,48 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 raise ApiException("document_not_found")
             return Response(content=data, media_type="application/pdf")
 
+    # ------------------------------------------------------------ the payment service's messages to us
+    if payments_on:                                           # with no payment service configured the route does not exist
+        @app.post("/v1/webhooks/finflow", include_in_schema=False)
+        async def finflow_webhook(request: Request):
+            """No customer or device credential: the signature over the raw bytes is the credential."""
+            declared = request.headers.get("content-length")
+            if declared is not None and declared.isdigit() and int(declared) > 65_536:
+                return Response(status_code=413)
+            raw = await request.body()
+            status = await run_in_threadpool(finflow_event, raw, request.headers.get("x-finflow-signature", ""),
+                                             request.headers.get("x-finflow-event-id", ""))
+            return Response(status_code=status, headers={"Retry-After": "30"} if status == 503 else None)
+
+    # ------------------------------------------------------------ development payment page (pretend backend only)
+    if isinstance(finflow, FakeFinFlow):
+        finflow.deliver = finflow_event
+
+        @app.get("/v1/dev-finflow/checkout/{intent_id}", include_in_schema=False)
+        def dev_checkout(intent_id: str):
+            try:
+                intent = finflow.get_intent(intent_id)
+            except FinFlowError:
+                raise ApiException("order_not_found") from None
+            back = html.escape(finflow.return_url(intent_id) or "", quote=True)
+            if intent.status != "created":
+                return checkout_page(intent.amount_paise, f"<p>This test payment is closed ({html.escape(intent.status)}).</p>"
+                                                          f"<p><a href=\"{back}\">Back to the order</a></p>")
+            here = f"/v1/dev-finflow/checkout/{html.escape(intent.id, quote=True)}"
+            return checkout_page(intent.amount_paise,
+                                 "<p>This page stands in for the payment service while AutoPrint is being built.</p>"
+                                 f"<form method=\"post\" action=\"{here}/pay\"><button>Pay (test)</button></form>"
+                                 f"<form method=\"post\" action=\"{here}/fail\"><button class=\"quiet\">Fail (test)</button></form>")
+
+        @app.post("/v1/dev-finflow/checkout/{intent_id}/{action}", include_in_schema=False)
+        def dev_checkout_act(intent_id: str, action: str):
+            back = finflow.return_url(intent_id)
+            if back is None or action not in ("pay", "fail"):
+                raise ApiException("order_not_found")
+            (finflow.capture if action == "pay" else finflow.fail)(intent_id)
+            finflow.flush()                                   # the message goes through the same code as a real one
+            return RedirectResponse(back, status_code=303)    # coming back proves nothing: the order page asks the server
+
     def require_maintenance_token(token: str) -> None:
         import hmac
         if not settings.maintenance_token or not hmac.compare_digest(
@@ -692,7 +1024,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
     def maintenance(x_maintenance_token: str = Header("")):
         """Called by a scheduler (free GitHub Actions cron) on hosts with no background thread."""
         require_maintenance_token(x_maintenance_token)
-        return run_maintenance_once(db, storage)
+        return run_maintenance_once(db, storage, finflow)
 
     @app.post("/v1/internal/migrate", include_in_schema=False)
     def migrate(x_maintenance_token: str = Header("")):
@@ -788,7 +1120,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if not orders or which > len(orders):
             raise ApiException("order_not_found")
         ids = [orders[which - 1][0]]
-        live = db.one("SELECT count(*) FROM ap.jobs WHERE order_id = ANY(%s) AND status IN ('awaiting_approval', 'approved', 'printing')", (ids,))[0]
+        live = db.one("SELECT count(*) FROM ap.jobs WHERE order_id = ANY(%s) AND status::text IN "
+                      "('awaiting_payment', 'awaiting_approval', 'approved', 'printing')", (ids,))[0]
         if live:
             raise ApiException("not_actionable")
         # only this order's files; delete_after is set too, so the normal cleanup finishes the job if a delete fails here
@@ -853,23 +1186,39 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
 
     @app.post("/v1/internal/shop-update", include_in_schema=False)
     def update_shop(body: dict, x_maintenance_token: str = Header("")):
-        """Founder tool: switch a shop on or off and/or rename it, in one transaction.
+        """Founder tool: switch a shop on or off, rename it, and/or set how it is paid, in one transaction.
 
         Off means: customers are told the shop is not taking orders, no new order can be started, and the shopkeeper's
         dashboard link stops working. The shop computer keeps showing and printing what was already sent. Nothing is
-        deleted, and switching back on restores everything. The change is written to the events table (no names)."""
+        deleted, and switching back on restores everything. The change is written to the events table (no names).
+
+        Payment (migration 0023): "finflow_merchant_id" links the shop's own payment account (null unlinks it, which
+        also switches online payments off and the print mode back to manual), "online_payments" switches them on or
+        off, "print_mode" is "manual" or "auto". The rules are those of the database: online payments need a linked
+        account, and "auto" needs online payments. The account id is never written to the events table."""
         require_maintenance_token(x_maintenance_token)
         check_text(body)
         code = str(body.get("code", "")).strip().upper()
         active, name = body.get("is_active"), body.get("name")
+        relink, merchant = "finflow_merchant_id" in body, body.get("finflow_merchant_id")
+        online, mode = body.get("online_payments"), body.get("print_mode")
         if active is not None and not isinstance(active, bool):
             raise ApiException("invalid_request")
         if name is not None:
             name = str(name).strip()
             if not (1 <= len(name) <= 80) or "\x00" in name:
                 raise ApiException("invalid_request")
-        if active is None and name is None:
+        if merchant is not None:
+            if not isinstance(merchant, str) or not (1 <= len(merchant.strip()) <= 100):
+                raise ApiException("invalid_request")
+            merchant = merchant.strip()
+        if (online is not None and not isinstance(online, bool)) or mode not in (None, "manual", "auto"):
             raise ApiException("invalid_request")
+        payment = relink or online is not None or mode is not None
+        if active is None and name is None and not payment:
+            raise ApiException("invalid_request")
+        if online and not payments_on:                        # customers would be asked to pay with nowhere to pay
+            raise ApiException("payments_unavailable")
 
         def work(cur):
             cur.execute("SELECT id, name, is_active FROM ap.shops WHERE code = %s FOR UPDATE", (code,))
@@ -880,11 +1229,25 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             new_name = old_name if name is None else name
             new_active = old_active if active is None else active
             changed = {"renamed": new_name != old_name, "is_active_changed": new_active != old_active}
+            pay = {}
+            if payment:                                       # these columns are read only when asked for (no 0023, no columns)
+                cur.execute("SELECT finflow_merchant_id, online_payments, print_mode FROM ap.shops WHERE id = %s", (shop_id,))
+                old = cur.fetchone()
+                new_merchant = merchant if relink else old[0]
+                new_online = online if online is not None else bool(old[1] and new_merchant is not None)
+                new_mode = mode if mode is not None else (old[2] if new_online else "manual")
+                if (new_online and new_merchant is None) or (new_mode == "auto" and not new_online):
+                    raise ApiException("invalid_request")
+                pay = {"payments_linked": new_merchant is not None, "online_payments": new_online, "print_mode": new_mode}
+                changed["payments_changed"] = (new_merchant, new_online, new_mode) != tuple(old)
             if any(changed.values()):
                 cur.execute("UPDATE ap.shops SET name = %s, is_active = %s WHERE id = %s", (new_name, new_active, shop_id))
+                if changed.get("payments_changed"):
+                    cur.execute("UPDATE ap.shops SET finflow_merchant_id = %s, online_payments = %s, print_mode = %s WHERE id = %s",
+                                (new_merchant, new_online, new_mode, shop_id))
                 cur.execute("SELECT ap.log_event('shop.updated', 'founder', NULL, %s, NULL, NULL, NULL, %s::jsonb)",
-                            (shop_id, json.dumps({**changed, "is_active": new_active})))
-            return {"code": code, "name": new_name, "is_active": new_active, **changed}
+                            (shop_id, json.dumps({**changed, "is_active": new_active, **pay})))
+            return {"code": code, "name": new_name, "is_active": new_active, **changed, **pay}
 
         return db.transaction(work)
 
