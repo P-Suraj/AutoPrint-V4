@@ -164,3 +164,5 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 - `test_migrate_endpoint.py` names `0023_online_payments`; update it with the next migration.
 
 **Update, 7 October night (payments 2):** `dist\AutoPrintSetup-4.0.7.exe` is built for the founder to look at, not released; `dist\AutoPrintSetup.exe` is still 4.0.6. The founder's `migrate` did not run (he typed `PY` literally). The full command is `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate`, then the same with `status`. Always write the full command for him, not the `PY` shorthand.
+
+**Update, 7 October night (payments 3):** the founder applied 0021 live (13:16 UTC; `status`: 21 applied, nothing pending). Step 1 of the payments list above is done except the look at the bucket after a test print. The live database is at 0021; 0022 and 0023 exist only on the local payments branch.
