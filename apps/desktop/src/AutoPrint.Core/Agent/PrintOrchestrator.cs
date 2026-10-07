@@ -23,7 +23,7 @@ public sealed record OrchestratorOptions(
 
 /// <summary>
 /// One print job, start to finish. Order of events is the safety property (decision F-8):
-///   claim -> journal(Claimed) -> download+verify -> journal(Downloaded) -> journal(Intent) -> print ->
+///   printer usable? -> claim -> journal(Claimed) -> download+verify -> journal(Downloaded) -> journal(Intent) -> print ->
 ///   journal(Sent) -> tell server -> watch spooler -> decide -> report -> journal(Reported).
 /// Anything unclear is reported "uncertain" for a person. A job is never printed twice by this code.
 /// </summary>
@@ -42,8 +42,33 @@ public sealed class PrintOrchestrator(
     }
     private void Log(string m) { try { log?.Invoke(m); } catch (Exception) { /* logging must never change the outcome of a print */ } }
 
+    /// <summary>Reason of a run that took no job because this PC has no usable printer.</summary>
+    public const string NoPrinter = "no_printer";
+
+    /// <summary>
+    /// Null when this PC can take a job. Otherwise why not: no printer is chosen, or a chosen printer is not installed
+    /// on this PC any more. Asked before every claim: a job is only taken from the server when it can be sent
+    /// somewhere, so an approved (and perhaps already paid) job waits in the queue instead of being failed with
+    /// nobody watching. Which job the server hands out is not known beforehand, so both the printer for black and
+    /// white and the printer for colour must be usable.
+    /// </summary>
+    public string? CannotClaim()
+    {
+        foreach (var colour in new[] { false, true })
+        {
+            string printer;
+            try { printer = options.PrinterFor(new PrintOptions(1, colour, false, null)); }
+            catch (Exception e) { Log("printer choice unreadable: " + SafeText.Describe(e)); return NoPrinter; }
+            if (string.IsNullOrWhiteSpace(printer)) return NoPrinter;
+            try { if (!observer.PrinterExists(printer)) return NoPrinter; }
+            catch (Exception e) { Log("printer check failed: " + SafeText.Describe(e)); return NoPrinter; }   // cannot tell: do not take a job on a guess
+        }
+        return null;
+    }
+
     public async Task<RunResult> RunOnceAsync(CancellationToken ct)
     {
+        if (CannotClaim() is { } why) return new(RunKind.NoJob, null, why);
         Claim? claim = await api.ClaimAsync(ct);
         if (claim is null) return new(RunKind.NoJob, null, "no_job");
 
@@ -69,6 +94,7 @@ public sealed class PrintOrchestrator(
                 return await ReportAsync(claim, Outcome.Failed, JournalUnavailable, null, ct);
             }
 
+            // Checked before the claim too (CannotClaim). This is what is left: a printer removed in the moment between.
             if (string.IsNullOrWhiteSpace(printer) || !observer.PrinterExists(printer))
                 return await ReportAsync(claim, Outcome.Failed, "printer_not_found", null, ct) with { Printer = printer };
             if (engine.NotReady() is { } notReady)

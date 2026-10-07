@@ -69,7 +69,10 @@ public sealed class ShopApi : IShopApi
         r.Headers.Add("X-Agent-Version", _version);
         DateTimeOffset? serverNow = null;
         var res = await SendAsync<JobListResponse>(_http, r, ct, reply => serverNow = reply.Headers.Date);
-        return new QueueSnapshot(res.ShopCode, res.ShopName, res.Jobs, DateTimeOffset.UtcNow, serverNow);
+        // A request that is not paid yet is not the shop's business. The server does not send one; if it ever does,
+        // it is left out here, so no list, count, sound or print loop in the app ever sees it.
+        var jobs = res.Jobs.Any(j => j.Status == JobStatus.AwaitingPayment) ? res.Jobs.Where(j => j.Status != JobStatus.AwaitingPayment).ToList() : res.Jobs;
+        return new QueueSnapshot(res.ShopCode, res.ShopName, jobs, DateTimeOffset.UtcNow, serverNow);
     }
 
     public async Task ApproveAsync(Guid jobId, CancellationToken ct)

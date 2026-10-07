@@ -31,6 +31,7 @@ public sealed class AgentService
     private readonly Random _rng = new();
     private readonly object _gate = new();
     private AgentState _state = new(false, false, null, null, null, null);
+    private bool _waitingForPrinter;
     private long _polledAt = Environment.TickCount64 - (long)TimeSpan.FromDays(1).TotalMilliseconds;    // when the server was last asked (start or end of a poll)
 
     public event Action<AgentState>? StateChanged;
@@ -150,7 +151,10 @@ public sealed class AgentService
             while (!ct.IsCancellationRequested)
             {
                 var run = await _orchestrator.RunOnceAsync(ct);
-                Log($"run: {run.Kind} {run.Reason}");
+                // waiting for a printer to be chosen is asked again at every poll: said once, not every ten seconds
+                bool waitingForPrinter = run.Reason == PrintOrchestrator.NoPrinter;
+                if (!(waitingForPrinter && _waitingForPrinter)) Log($"run: {run.Kind} {run.Reason}");
+                _waitingForPrinter = waitingForPrinter;
                 if (run.Reason == PrintOrchestrator.JournalUnavailable) { Publish(s => s with { CannotPrint = JournalFaultText }); break; }
                 if (run.Kind == RunKind.NoJob) break;
                 ran = true;

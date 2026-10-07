@@ -20,7 +20,7 @@
                     <local:Facts x:Name="Detail" Margin="0,2,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Margin="20,0,0,0">
-                    <TextBlock Style="{StaticResource Eyebrow}" Text="TO COLLECT" HorizontalAlignment="Right"/>
+                    <TextBlock x:Name="PayLabel" Style="{StaticResource Eyebrow}" Text="TO COLLECT" HorizontalAlignment="Right"/>
                     <TextBlock x:Name="AmountText" Style="{StaticResource Amount}" FontSize="22"/>
                 </StackPanel>
             </Grid>

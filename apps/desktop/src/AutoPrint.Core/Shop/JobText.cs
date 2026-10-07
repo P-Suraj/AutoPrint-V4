@@ -70,6 +70,7 @@ public static class JobText
         JobStatus.Rejected => "Rejected",
         JobStatus.Cancelled => "Cancelled by customer",
         JobStatus.Expired => "Not approved in time",
+        JobStatus.AwaitingPayment => "Waiting for payment",
         _ => s.ToString(),
     };
 
@@ -86,6 +87,55 @@ public static class JobText
     /// Null for the usual one-file order. The total is missing when the server is older than this app.</summary>
     public static (string Files, string? Total)? OrderLine(JobSummary j) => j.OrderFiles <= 1 ? null
         : ($"One of {j.OrderFiles} files in this order", j.OrderTotalPaise is { } paise ? $"Order total {Money(paise)}" : null);
+
+    // ---------------------------------------------------------------- online payment
+    /// <summary>The order of this request was paid online: nothing is collected at the counter. Anything else
+    /// (not required, or a server that does not say) is collected at the counter as before.</summary>
+    public static bool IsPaid(JobSummary j) => j.PaymentStatus == PaymentStatus.Paid;
+
+    /// <summary>The small heading above the amount on a card.</summary>
+    public static string PayLabel(JobSummary j) => IsPaid(j) ? "PAID ONLINE" : "TO COLLECT";
+
+    /// <summary>The line under the amount of a paid request, so nobody asks the customer for money twice. Null when unpaid.</summary>
+    public static string? PaidNote(JobSummary j) => IsPaid(j) ? "Nothing to collect" : null;
+
+    /// <summary>What the shopkeeper is told before rejecting: the amount of every paid file among these goes back to
+    /// the customer. Null when none of them is paid, and then rejecting needs no second click.</summary>
+    public static string? RefundWarning(IEnumerable<JobSummary> files)
+    {
+        var paid = files.Where(IsPaid).ToList();
+        return paid.Count == 0 ? null : $"This will refund {Money(paid.Sum(f => f.AmountPaise))} to the customer.";
+    }
+    public static string? RefundWarning(JobSummary j) => RefundWarning([j]);
+
+    /// <summary>Where the money of a finished request stands, when it is going back. Null when no refund is involved.</summary>
+    public static string? RefundNote(JobSummary j) => j.RefundStatus switch
+    {
+        RefundStatus.Pending => "Refund in progress",
+        RefundStatus.Refunded => "Refunded",
+        RefundStatus.Failed => "Refund failed. Settle with the customer at the counter.",
+        _ => null,
+    };
+
+    /// <summary>A paid request whose print did not go through, with the money not yet on its way back: the shopkeeper
+    /// has one hour to print it again. After that the server refunds it and refuses "Print again".</summary>
+    public static bool CanPrintAgainBeforeRefund(JobSummary j) => j.Status == JobStatus.Failed && IsPaid(j) && j.RefundStatus is null;
+
+    public const string HeldForAnHour = "The payment is held for one hour. Print again before then, or it is refunded to the customer.";
+
+    /// <summary>Under "It printed" on a request that needs attention.</summary>
+    public static string PrintedCaption(JobSummary j) => IsPaid(j)
+        ? "The pages are there. The customer collects them. It is already paid."
+        : "The pages are there. The customer collects them and pays.";
+
+    /// <summary>Under "It did not print" on a request that needs attention.</summary>
+    public static string DidNotPrintCaption(JobSummary j) =>
+        "Nothing usable came out. The request is closed and the customer is told it failed." + (IsPaid(j) ? " The payment is refunded to the customer." : "");
+
+    /// <summary>The server refused an answer because the request is not in a state for it any more.</summary>
+    public static string NoLongerPossible(bool paid) => paid
+        ? "That request has changed: the customer may have cancelled it, it was already answered, or its payment is being refunded. Nothing was changed."
+        : "That request has changed: the customer may have cancelled it, or it was already answered. Nothing was changed.";
 
     private static string Fold(string s) => new(s.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
 

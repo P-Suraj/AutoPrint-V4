@@ -16,7 +16,13 @@ public static class Wire
     };
 }
 
-public enum JobStatus { AwaitingApproval, Approved, Printing, Completed, Failed, NeedsAttention, Rejected, Cancelled, Expired }
+/// <summary>AwaitingPayment: the customer has not paid yet. The server never sends such a request to the shop; if one
+/// ever arrives it is dropped from the list (see ShopApi.PollAsync), because there is nothing a shopkeeper can do with it.</summary>
+public enum JobStatus { AwaitingApproval, Approved, Printing, Completed, Failed, NeedsAttention, Rejected, Cancelled, Expired, AwaitingPayment }
+/// <summary>The payment of the request's whole order. Paid: paid online, collect nothing. NotRequired or missing: collect at the counter.</summary>
+public enum PaymentStatus { NotRequired, Pending, Paid, Failed, Refunded }
+/// <summary>Set when this file's price is going back to the customer.</summary>
+public enum RefundStatus { Pending, Refunded, Failed }
 public enum Outcome { Completed, Failed, Uncertain }
 public enum Resolution { Completed, Failed, Retry }
 
@@ -25,7 +31,7 @@ public sealed record PrintOptions(int Copies, bool Color, bool Duplex, string? P
 public sealed record JobSummary(
     Guid JobId, string OrderShortCode, string DocumentName, int PageCount, int Copies, bool Color, bool Duplex,
     string? PageRange, int AmountPaise, JobStatus Status, DateTimeOffset CreatedAt, DateTimeOffset? ApprovalExpiresAt,
-    int AttemptCount, int OrderFiles = 1, int? OrderTotalPaise = null);
+    int AttemptCount, int OrderFiles = 1, int? OrderTotalPaise = null, PaymentStatus? PaymentStatus = null, RefundStatus? RefundStatus = null);
 
 public sealed record JobListResponse(string ShopCode, string ShopName, IReadOnlyList<JobSummary> Jobs, int ContractVersion);
 

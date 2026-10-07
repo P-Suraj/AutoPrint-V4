@@ -47,6 +47,8 @@ public partial class PreviewWindow : Window
         Title1.Text = job.DocumentName; Title1.ToolTip = job.DocumentName;
         foreach (var fact in new[] { JobText.Pages(job), JobText.Plural(job.Copies, "copy", "copies"), JobText.Colour(job), JobText.SidesChoice(job) }) Detail.Add(fact, "Soft");
         AmountText.Text = JobText.Money(job.AmountPaise);
+        PayLabel.Text = JobText.PayLabel(job);
+        if (JobText.IsPaid(job)) PayLabel.Foreground = Ui.Brush("Ok");
         Height = Math.Min(Height, SystemParameters.WorkArea.Height); Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         JobChanged(job);
         Loaded += (_, _) => Ready = LoadAsync();
@@ -72,8 +74,8 @@ public partial class PreviewWindow : Window
         }
         ApproveBtn.IsEnabled = waiting && _block is null;
         RejectBtn.IsEnabled = waiting;
-        Why.Text = !waiting ? (IsLoaded ? "No longer waiting for an answer." : "") : _block ?? "";
-        if (!waiting || _block is not null) Why.Foreground = Ui.Brush("Err");
+        Why.Text = !waiting ? (IsLoaded ? "No longer waiting for an answer." : "") : _rejectAsked is not null ? JobText.RefundWarning(_job) ?? "" : _block ?? "";
+        if (!waiting || (_block is not null && _rejectAsked is null)) Why.Foreground = Ui.Brush("Err");
     }
 
     private void ShowMessage(string? text)
@@ -133,5 +135,23 @@ public partial class PreviewWindow : Window
     private async void OnNext(object sender, RoutedEventArgs e) { try { await ShowAsync(_page + 1); } catch (Exception x) { App.Log("preview page: " + SafeText.Describe(x)); } }
 
     private void OnApprove(object sender, RoutedEventArgs e) { Choice = PreviewChoice.Approve; Close(); }
-    private void OnReject(object sender, RoutedEventArgs e) { Choice = PreviewChoice.Reject; Close(); }
+    private long? _rejectAsked;       // when "Reject" was first pressed on a paid request (Environment.TickCount64)
+
+    /// <summary>Rejecting a paid request sends its money back to the customer: the first click says how much, the
+    /// second one rejects. The same button is under the pointer both times, so the second half of a double click is ignored.</summary>
+    private void OnReject(object sender, RoutedEventArgs e)
+    {
+        if (JobText.RefundWarning(_job) is { } refund)
+        {
+            if (_rejectAsked is null)
+            {
+                _rejectAsked = Environment.TickCount64;
+                Why.Text = refund; Why.Foreground = Ui.Brush("Warn"); Why.FontWeight = FontWeights.SemiBold;
+                RejectBtn.Content = "Yes, reject and refund";
+                return;
+            }
+            if (Environment.TickCount64 - _rejectAsked < 600) return;
+        }
+        Choice = PreviewChoice.Reject; Close();
+    }
 }

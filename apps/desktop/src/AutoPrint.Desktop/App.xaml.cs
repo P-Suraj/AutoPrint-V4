@@ -11,7 +11,7 @@ namespace AutoPrint.Desktop;
 
 public partial class App : Application
 {
-    public const string Version = "4.0.4";
+    public const string Version = "4.0.7";
     private SingleInstance? _single;
     private System.Windows.Forms.NotifyIcon? _tray;
     private MainWindow? _window;
@@ -30,7 +30,20 @@ public partial class App : Application
         if (e.Args.Length == 2 && e.Args[0] == "--selftest-preview") { SelfTestPreview(e.Args[1]); return; }
         if (e.Args.Length >= 2 && e.Args[0] == "--selftest-ui") { _ = SelfTest.RunAsync(this, e.Args[1], e.Args.Length > 2 ? e.Args[2] : null); return; }
 
-        _single = new SingleInstance(SingleInstance.RealName);
+        // A separate copy for trying a build (see LocalRun): its own data folder, its own "one copy" name, and
+        // optionally its own server. Asked for and not usable means do not start at all: falling back to the installed
+        // copy's data would be exactly what the person asking wanted to avoid.
+        var local = LocalRun.Parse(Environment.GetEnvironmentVariable(LocalRun.DataDirVariable), Environment.GetEnvironmentVariable(LocalRun.ApiUrlVariable),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), SingleInstance.RealName, out var refused);
+        if (refused is not null)
+        {
+            MessageBox.Show($"AutoPrint was started as a separate test copy, but could not run that way: {refused}.\n\nIt has not started. The installed AutoPrint is not touched.", "AutoPrint", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Shutdown(2);
+            return;
+        }
+        if (local is not null) { Settings.Dir = local.DataDir; Settings.RegistersStartup = false; }
+
+        _single = new SingleInstance(local?.InstanceName ?? SingleInstance.RealName);
         if (!_single.IsFirst)
         {
             // Already running (in the tray). Opening it again must not look like "nothing happens": bring its window up.
@@ -42,8 +55,15 @@ public partial class App : Application
 
         try
         {
-            _window = new MainWindow(Version, Settings.Load(), new DpapiCredentialStore(DpapiCredentialStore.DefaultPath()));
-            _tray = new System.Windows.Forms.NotifyIcon { Icon = new System.Drawing.Icon(GetResourceStream(new Uri("pack://application:,,,/app.ico")).Stream), Text = "AutoPrint", Visible = true };
+            var settings = Settings.Load();
+            ICredentialStore store = new DpapiCredentialStore(local is null ? DpapiCredentialStore.DefaultPath() : Path.Combine(local.DataDir, "device.bin"));
+            if (local is not null)
+            {
+                if (local.ApiBaseUrl is { } server) settings.ApiBaseUrl = server;
+                store = new LocalRunCredentialStore(store, local);
+            }
+            _window = new MainWindow(Version, settings, store) { TestCopy = local is null ? null : $"Test copy, server {settings.ApiBaseUrl}" };
+            _tray = new System.Windows.Forms.NotifyIcon { Icon = new System.Drawing.Icon(GetResourceStream(new Uri("pack://application:,,,/app.ico")).Stream), Text = local is null ? "AutoPrint" : "AutoPrint (test copy)", Visible = true };
             _tray.DoubleClick += (_, _) => ShowWindow();
             _tray.BalloonTipClicked += (_, _) => ShowWindow();
             var menu = new System.Windows.Forms.ContextMenuStrip();
@@ -59,7 +79,7 @@ public partial class App : Application
             Shutdown(1);
             return;
         }
-        Log($"started {Version}");
+        Log($"started {Version}" + (_window.TestCopy is { } copy ? $" ({copy})" : ""));
         // the laptop lid opens, or the Wi-Fi comes back: reconnect now, not when the back-off timer gets round to it
         Microsoft.Win32.SystemEvents.PowerModeChanged += (_, a) => { if (a.Mode == Microsoft.Win32.PowerModes.Resume) OnResume(); };
         System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += (_, a) => { if (a.IsAvailable) _window?.WakeAgent(); };

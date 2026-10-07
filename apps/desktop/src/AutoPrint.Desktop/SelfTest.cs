@@ -90,6 +90,27 @@ internal static partial class SelfTest
         Job("N4PD", "Internship letter.pdf", 3, 2, false, true, null, 1200, JobStatus.Completed, 60 * 20, 1),
     ];
 
+    // paid online (made-up): nothing to collect, a reject sends money back, and finished ones say where a refund stands
+    private static readonly JobSummary PW1 = Job("V3KD", "Internship report.pdf", 18, 1, false, true, null, 1800, JobStatus.AwaitingApproval, 3) with { PaymentStatus = PaymentStatus.Paid };
+    private static readonly JobSummary[] PaidOrder =
+    [
+        Job("J6RN", "Chapter 1.pdf", 14, 1, false, true, null, 1400, JobStatus.AwaitingApproval, 1) with { OrderFiles = 3, OrderTotalPaise = 7400, PaymentStatus = PaymentStatus.Paid },
+        Job("J6RN", "Front page.pdf", 1, 1, true, false, null, 1000, JobStatus.AwaitingApproval, 1) with { OrderFiles = 3, OrderTotalPaise = 7400, PaymentStatus = PaymentStatus.Paid },
+        Job("J6RN", "Appendix.pdf", 25, 2, false, false, null, 5000, JobStatus.AwaitingApproval, 1) with { OrderFiles = 3, OrderTotalPaise = 7400, PaymentStatus = PaymentStatus.Paid },
+    ];
+    private static readonly JobSummary PA1 = Job("Q2MB", "Bus pass form.pdf", 2, 1, false, false, null, 200, JobStatus.Approved, 1) with { PaymentStatus = PaymentStatus.Paid };
+    private static readonly JobSummary PN1 = Job("L8TC", "Lab manual.pdf", 40, 1, false, true, null, 4000, JobStatus.NeedsAttention, 12, 1) with { PaymentStatus = PaymentStatus.Paid };
+    private static readonly JobSummary PF1 = Job("X4HG", "Seminar handout.pdf", 6, 5, false, true, null, 3000, JobStatus.Failed, 14, 1) with { PaymentStatus = PaymentStatus.Paid };
+    private static readonly JobSummary[] PaidDone =
+    [
+        Job("E7WA", "Admit card.pdf", 1, 2, false, false, null, 400, JobStatus.Completed, 20, 1) with { PaymentStatus = PaymentStatus.Paid },
+        PF1,
+        Job("U5ZP", "Poster draft.pdf", 1, 10, true, false, null, 10000, JobStatus.Rejected, 40) with { PaymentStatus = PaymentStatus.Paid, RefundStatus = RefundStatus.Pending },
+        Job("C3DF", "Old notes.pdf", 30, 1, false, true, null, 3000, JobStatus.Cancelled, 75) with { PaymentStatus = PaymentStatus.Refunded, RefundStatus = RefundStatus.Refunded },
+        Job("T9YS", "Certificate copy.pdf", 2, 1, false, false, null, 400, JobStatus.Expired, 130) with { PaymentStatus = PaymentStatus.Paid, RefundStatus = RefundStatus.Failed },
+        Job("K7QA", "Hall ticket.pdf", 1, 2, false, false, null, 400, JobStatus.Completed, 150, 1),
+    ];
+
     private static AgentState State(bool online, params JobSummary[] jobs) =>
         new(online, false, new QueueSnapshot(Shop.ShopCode, Shop.ShopName, jobs, Now, Now), null, online ? null : "No connection to AutoPrint. Retrying…", online ? Now : Now.AddMinutes(-7));
 
@@ -130,6 +151,14 @@ internal static partial class SelfTest
             ("28-requests-search-no-match", () => MainWith(w => w.Demo(Shop, State(true, [W1, W2, .. Many, .. Done]), Fine, search: "K7QA"))),
             ("29-order-with-several-files", () => MainWith(w => w.Demo(Shop, State(true, [W1, .. Many]), Fine))),
             ("30-order-files-shown", () => MainWith(w => w.Demo(Shop, State(true, [W1, .. Many]), Fine, openOrder: "G5LT"))),
+            ("31-paid-requests", () => MainWith(w => w.Demo(Shop, State(true, [PN1, PA1, PW1, W1, .. PaidOrder]), Fine))),
+            ("32-paid-reject-asks-first", () => MainWith(w => w.Demo(Shop, State(true, [PW1, W1, .. PaidOrder]), Fine, confirmReject: PW1.JobId.ToString()))),
+            ("33-paid-order-reject-all-asks-first", () => MainWith(w => w.Demo(Shop, State(true, [.. PaidOrder]), Fine, confirmReject: "o:J6RN"))),
+            ("34-paid-order-one-file-reject-asks-first", () => MainWith(w => w.Demo(Shop, State(true, [.. PaidOrder]), Fine, openOrder: "J6RN", confirmReject: PaidOrder[1].JobId.ToString()))),
+            ("35-finished-paid-and-refunds", () => MainWith(w => w.Demo(Shop, State(true, [.. PaidDone]), Fine, finishedTab: true))),
+            ("36-finished-paid-failed-print-again", () => MainWith(w => w.Demo(Shop, State(true, [.. PaidDone]), Fine, finishedTab: true, confirm: PF1.JobId))),
+            ("37-paid-approved-waits-for-a-printer", () => MainWith(w => w.Demo(Shop, State(true, PA1), null), printer: null)),
+            ("38-preview-paid",() => new PreviewWindow(PW1, null, null, null, TestPage.Build("AutoPrint preview self-test", "Made-up page. No customer document is used."))),
             ("16-preview",() => new PreviewWindow(W2, null, null, null, TestPage.Build("AutoPrint preview self-test", "Made-up page. No customer document is used."))),
         };
         foreach (var (name, make) in scenes)
