@@ -576,3 +576,8 @@ Done locally: database, API, website, Windows app 4.0.7 source, pretend payment 
 ### Migration 0021 is applied live (7 October 2026, 13:16 UTC)
 - **Checked (founder ran it and pasted the output):** `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate`: "Applied now: 1, 0021_delete_files_when_done"; then `... status`: site live (HTTP 200), site can reach the database, 21 updates applied, "Nothing pending: the database matches the code that is live."
 - **Not verified:** that a printed file really leaves the `print-documents` bucket within a minute or two (the founder has to send a test print and look); that the files of orders finished earlier were removed by the first cleanup; response times on the live site after the new trigger (the open risk noted in the 0021 section: run `apps\api\.venv\Scripts\python.exe e2e\run_live_e2e.py` and compare with 11.2 s from earlier on 7 October).
+
+### The scheduled cleanup works (7 October 2026, night)
+- **Done by the founder:** GitHub repository secret `AUTOPRINT_MAINTENANCE_TOKEN` added; he started the `maintenance` workflow by hand and reports the run green. **On the founder's word**: the model cannot see GitHub Actions and did not see the run's output (a green run means HTTP 200 from `/v1/internal/maintenance` and `documents_failed` 0, by the workflow's own checks).
+- **Effect:** `.github/workflows/maintenance.yml` now runs every 15 minutes, so orders expire and files due for deletion are removed even when no shop computer is on. This item is closed in every earlier "next steps" list.
+- **Not verified:** that the scheduled runs (not only the hand-started one) keep succeeding; GitHub may delay or skip scheduled runs on a quiet repository.
