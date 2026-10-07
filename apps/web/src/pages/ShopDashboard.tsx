@@ -319,6 +319,10 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
   const [colour, setColour] = useState(true);
   const [form, setForm] = useState<PriceForm>(emptyForm);
   const [hasPrices, setHasPrices] = useState(true);
+  // Online payment: possible only once AutoPrint has linked the shop's own payment account (`canPay`).
+  const [canPay, setCanPay] = useState(false);
+  const [online, setOnline] = useState(false);
+  const [auto, setAuto] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -326,6 +330,8 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
   const show = useCallback((s: Schemas["ShopSettings"]) => {
     setName(s.shop_name); setColour(s.color_enabled);
     setHasPrices(!!(s.bw && s.color));
+    const on = s.payments_available && s.online_payments;
+    setCanPay(s.payments_available); setOnline(on); setAuto(on && s.print_mode === "auto");   // printing by itself exists only with online payments
     setForm(s.bw && s.color ? tablesToForm(s.bw, s.color) : emptyForm());
   }, []);
 
@@ -350,7 +356,9 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
     if (!tables.ok) { setError(tables.error); return; }
     setError(null); setSaved(false); setBusy(true);
     try {
-      const s = await shopApi.saveSettings(shopKey, { shop_name: shopName, color_enabled: colour, bw: tables.bw, color: tables.color });
+      // A shop whose payment account is not linked sends nothing about payments: the server keeps what it has.
+      const payments = canPay ? { online_payments: online, print_mode: online && auto ? "auto" as const : "manual" as const } : {};
+      const s = await shopApi.saveSettings(shopKey, { shop_name: shopName, color_enabled: colour, bw: tables.bw, color: tables.color, ...payments });
       show(s); onSaved(s.shop_name); setSaved(true);
     } catch (e) {
       if (e instanceof ApiError && e.code === "unauthorized") onExpired();
@@ -380,6 +388,24 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
               <Segmented label="Colour printing" value={colour ? "on" : "off"} onChange={(v) => { touched(); setColour(v === "on"); }}
                          options={[{ value: "on", label: "We print in colour" }, { value: "off", label: "Black & white only" }]} />
               <span className="field-note">{colour ? "Customers can choose colour or black & white." : "Customers are told you print in black & white only, and cannot choose colour."}</span>
+            </div>
+          </div>
+
+          <div className="settings-top">
+            <div className="field">
+              <Segmented label="Online payments" value={online ? "on" : "off"} disabled={!canPay}
+                         onChange={(v) => { touched(); setOnline(v === "on"); if (v === "off") setAuto(false); }}
+                         options={[{ value: "off", label: "Pay at the counter" }, { value: "on", label: "Pay online" }]} />
+              <span className="field-note">{!canPay ? "Not set up yet. Ask AutoPrint to link your payment account."
+                : online ? "Customers pay on their phone after sending. You see a request once it is paid."
+                : "Customers pay you at the counter, as now."}</span>
+            </div>
+            <div className="field">
+              <Segmented label="Print mode" value={auto ? "auto" : "manual"} disabled={!online} onChange={(v) => { touched(); setAuto(v === "auto"); }}
+                         options={[{ value: "manual", label: "I approve every request" }, { value: "auto", label: "Print by itself once paid" }]} />
+              <span className="field-note">{!online ? "Printing by itself is possible only with online payments."
+                : auto ? "A paid request prints without anyone pressing Approve, so keep the printer ready."
+                : "Nothing prints until you press Approve."}</span>
             </div>
           </div>
 

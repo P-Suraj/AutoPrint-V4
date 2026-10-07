@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, REQUEST_TIMEOUT_MS, UPLOAD_STALL_MS, api, uploadPdf } from "./api";
+import { ApiError, REQUEST_TIMEOUT_MS, UPLOAD_STALL_MS, api, leaveForPayment, uploadPdf } from "./api";
 
 // A stand-in for the browser's upload object: the test decides what the network does.
 class FakeXhr {
@@ -91,5 +91,39 @@ describe("talking to the API", () => {
     const caught = api.getShop("TST001").catch((e: ApiError) => e);
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 10);
     expect(await caught).toMatchObject({ code: "network" });
+  });
+});
+
+describe("paying online", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const ID = "11111111-2222-3333-4444-555555555555";
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+  it("asks for the payment page with the order's secret and gives back its address", async () => {
+    const seen: Request[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (req: Request) => { seen.push(req); return json({ checkout_url: "https://pay.example/c/abc", pay_by: "2026-10-07T10:15:00Z" }); }));
+    await expect(api.payOrder(ID, "s3cret")).resolves.toMatchObject({ checkout_url: "https://pay.example/c/abc" });
+    expect(seen[0].method).toBe("POST");
+    expect(new URL(seen[0].url).pathname).toBe(`/v1/orders/${ID}/pay`);
+    expect(seen[0].headers.get("X-Order-Secret")).toBe("s3cret");
+  });
+
+  it("asks the server to check a payment, and passes on a refusal in the server's words", async () => {
+    const seen: Request[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (req: Request) => { seen.push(req); return json({ payment_status: "pending" }); }));
+    await expect(api.refreshPayment(ID, "s3cret")).resolves.toEqual({ payment_status: "pending" });
+    expect(new URL(seen[0].url).pathname).toBe(`/v1/orders/${ID}/payment/refresh`);
+    expect(seen[0].headers.get("X-Order-Secret")).toBe("s3cret");
+    vi.stubGlobal("fetch", vi.fn(async () => json({ error: { code: "payment_too_late", message: "The time to pay for this order is over." } }, 410)));
+    await expect(api.payOrder(ID, "s3cret")).rejects.toMatchObject({ code: "payment_too_late", status: 410, message: "The time to pay for this order is over." });
+  });
+
+  it("goes to the payment page as a whole-page move, and only to a web address", () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { assign });
+    leaveForPayment("https://pay.example/c/abc?x=1");
+    expect(assign).toHaveBeenCalledWith("https://pay.example/c/abc?x=1");
+    for (const bad of ["javascript:alert(1)", "/relative", "", "data:text/html,x"]) expect(() => leaveForPayment(bad)).toThrow(ApiError);
+    expect(assign).toHaveBeenCalledTimes(1);
   });
 });
