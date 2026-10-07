@@ -162,3 +162,5 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 - A Python script whose output goes to a file does not show `print` until it is flushed; `run_local_demo.py` flushes its addresses.
 - The Windows app's 4.0.6 release reports itself as 4.0.4 (fixed in the 4.0.7 source).
 - `test_migrate_endpoint.py` names `0023_online_payments`; update it with the next migration.
+
+**Update, 7 October night (payments 2):** `dist\AutoPrintSetup-4.0.7.exe` is built for the founder to look at, not released; `dist\AutoPrintSetup.exe` is still 4.0.6. The founder's `migrate` did not run (he typed `PY` literally). The full command is `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate`, then the same with `status`. Always write the full command for him, not the `PY` shorthand.

@@ -565,3 +565,10 @@ Founder decisions H-10 to H-12; the model's choices are G-16 to G-26 in `docs/DE
 
 ### Whole-build summary for payments (7 October 2026)
 Done locally: database, API, website, Windows app 4.0.7 source, pretend payment service, local demo. Not done: anything live; a 4.0.7 installer; FinFlow itself (it still cannot take a payment); a real provider sandbox run. The live site and live database were not touched by any of this.
+
+### Installer 4.0.7 built for the founder to look at (7 October 2026, night; NOT released)
+- **Built:** `powershell -ExecutionPolicy Bypass -File apps\desktop\installer\build.ps1 -Version 4.0.7`: `dist\AutoPrintSetup-4.0.7.exe`, 59.0 MB, SHA-256 `a0e6b5c9f1729d4c72bef9019bd0b95bced394fa358795f893cb73828c6aa6ad` (also in the `.sha256.txt` next to it). Unsigned, as before.
+- **`dist\AutoPrintSetup.exe` was put back to the 4.0.6 file** after the build (the script overwrites it; that name is what a GitHub release is published from, and 4.0.7 must not be released by accident). Checked: its SHA-256 equals the one in `AutoPrintSetup-4.0.6.exe.sha256.txt`.
+- **Not verified:** the installer was not run, installed, or scanned; an upgrade over the installed copy was not tried.
+- **What installing it does:** it replaces the founder's installed copy and keeps talking to the LIVE site with the existing connection. The live server sends no payment information, so the app looks as before except: the version shows 4.0.7, and it no longer takes a job while no usable printer is chosen. The paid marks and refund warnings can only be seen against the local demo (`docs/RUNBOOK.md` section 10) or in the pictures made by `AutoPrint.exe --selftest-ui <folder>` (scenes 31 to 38).
+- **Founder's failed commands, same evening:** `PY scripts\ap_remote.py migrate` answered "No module named 'httpx'". `PY` in these documents is shorthand for `apps\api\.venv\Scripts\python.exe`; typed literally, Windows starts its own Python, which does not have the project's packages. Nothing was changed on the live system by those two tries. **0021 is therefore still not applied live.**
