@@ -174,3 +174,21 @@ Design decisions taken by the model under H-15. The founder can overrule any of 
 | H-16 | Build a basic mobile app for customers that can be published on Google Play (the founder has a Play developer account), and on the App Store later. In the AutoPrint-V4 folder, in a folder named `Mobile app`. All customer features; it should "feel magical", with a good UI that runs smoothly; built so that it passes Google's checks easily. The most efficient technology is the model's choice. **For now the architecture and plan only, as one file** | DECIDED by the founder 2026-10-08. Plan written: `Mobile app/MOBILE_APP_PLAN.md`. No code |
 | G-36 | What the plan proposes: React Native with Expo in TypeScript (one codebase for both stores, reuses the website's server contract and price logic); no server change needed; no account, no payment code in the app, one permission (camera, for scanning a shop sign); what it adds over the website is "Share to AutoPrint" from other apps, scanning the shop's sign, and later a "print is ready" notification | Proposed by the model, 2026-10-08. Waiting for the founder's answers to the plan's section 7 |
 | G-37 | The plan recommends the code live in `apps/mobile`, not in `Mobile app`, because a space in the path is a known cause of build failures in phone tool chains (not checked for the current Expo version). The plan file itself is in `Mobile app` as asked | Proposed by the model, 2026-10-08. The founder decides |
+
+## The customer app is built (founder, 8 October 2026)
+
+| ID | Subject | Status |
+|---|---|---|
+| H-17 | Start building the mobile app now, with several agents, without over-engineering. Founder's words: "ok start building ... don't overengineer it" | DECIDED by the founder 2026-10-08 |
+| H-18 | Payment in the app: pressing Pay should open the UPI app by itself, and after paying the customer should come back to the app by itself and see that the payment went through. If that needs a payment gateway, the gateway is done later. Founder's words: "when clicked pay it auto redirects to upi apps and the customer pays and auto revert backs to the app showing payment sucessfull. if it need payments gateway then we will do it later" | DECIDED by the founder 2026-10-08 |
+
+Taken by the model for the build (the founder did not answer the plan's section 7 before saying "start building"; each can be overruled):
+
+| ID | Subject | Status |
+|---|---|---|
+| G-38 | The code is in `apps/mobile` (the plan's recommendation, G-37), not in `Mobile app`, which keeps only the plan. App name "AutoPrint", package id `com.autoprint.customer`. The package id becomes permanent only when the app is first uploaded to Google Play, so it can still be changed until then | Taken by the model, 2026-10-08 |
+| G-39 | How H-18 is done WITHOUT a gateway: Android lets an app open a UPI app for one payment and get that UPI app's answer back (the standard UPI "intent"). The app opens the UPI app with the shop's UPI ID and the amount filled in; when the UPI app answers "success" the customer is back in AutoPrint, the app says "I have paid" for them, and shows the payment as sent. **This answer comes from the customer's own phone, so it is still not proof**: the shopkeeper still confirms by approving (G-30). What the customer sees is therefore "Paid. The shop is confirming.", not a final "payment successful". A truly confirmed "successful", and printing with nobody approving, still need a gateway (G-31) | Taken by the model, 2026-10-08 |
+| G-40 | When the UPI app gives no clear answer (some do not), the app asks the customer "Did the payment go through?" instead of guessing. When no UPI app can be opened, it falls back to the pay page with the QR code | Taken by the model, 2026-10-08 |
+| G-41 | The app must run in Expo Go for now (no custom native code), because this PC has no Android build tools; the store build is made later with Expo's cloud build under the founder's own Expo account. So "Share to AutoPrint" from other apps (which needs custom native code) is not in this first build | Taken by the model, 2026-10-08 |
+
+**Not known:** whether Google Pay, PhonePe and Paytm give an answer back to the app, and whether they accept a payment started this way for the pilot shop's kind of UPI ID. Real phones only.
