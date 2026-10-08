@@ -43,7 +43,7 @@ def test_the_three_demo_steps_work_in_order(fresh):
     job_id = sub["job_ids"][0]
 
     cur = run_file(fresh, "demo_2_approve_latest.sql")
-    assert cur.fetchone()[0] == {"result": "ok"}
+    assert cur.fetchone()[0]["result"] == "ok"
     assert fresh.one("SELECT status FROM ap.jobs WHERE id=%s", (job_id,)) == "approved"
 
     cur = run_file(fresh, "demo_3_pretend_it_printed.sql")

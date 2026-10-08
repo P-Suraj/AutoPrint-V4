@@ -9,6 +9,7 @@ Reads AUTOPRINT_V4_MAINTENANCE_TOKEN from .env. Nothing here prints a secret exc
   PY scripts/ap_remote.py shop-on ABC123                                      take orders again
   PY scripts/ap_remote.py rename ABC123 "New shop name"                       change the name customers see
   PY scripts/ap_remote.py payments ABC123 --link MERCHANT_ID                  link the shop's own payment account (FinFlow merchant id)
+  PY scripts/ap_remote.py payments ABC123 --link MERCHANT_ID --rail upi_direct   ...one paid straight to the shop's UPI ID (without --rail: verified)
   PY scripts/ap_remote.py payments ABC123 --on                                customers pay online before the shop prints
   PY scripts/ap_remote.py payments ABC123 --mode auto                         a paid order prints with no approval (manual: the shopkeeper approves)
   PY scripts/ap_remote.py payments ABC123 --off                               back to paying at the counter
@@ -136,7 +137,8 @@ def render_prices(d: dict) -> str:
 
 
 def payments_body(args) -> dict:
-    """What `payments` sends. --link, --on and --mode may be given together; they are applied in one step."""
+    """What `payments` sends. --link, --rail, --on and --mode may be given together; they are applied in one step.
+    A shopkeeper who types his UPI ID on the dashboard needs none of this: that links the account by itself."""
     if (args.link is not None and args.unlink) or (args.on and (args.off or args.unlink)):
         raise SystemExit("Choose one of --link / --unlink, and one of --on / --off. Nothing was changed.")
     body = {"code": args.code}
@@ -144,12 +146,14 @@ def payments_body(args) -> dict:
         body["finflow_merchant_id"] = args.link
     if args.unlink:
         body["finflow_merchant_id"] = None
+    if args.rail:
+        body["payment_rail"] = args.rail
     if args.on or args.off:
         body["online_payments"] = bool(args.on)
     if args.mode:
         body["print_mode"] = args.mode
     if len(body) == 1:
-        raise SystemExit("Say what to change: --link ID, --unlink, --on, --off or --mode manual|auto. Nothing was changed.")
+        raise SystemExit("Say what to change: --link ID, --unlink, --rail upi_direct|verified, --on, --off or --mode manual|auto. Nothing was changed.")
     return body
 
 
@@ -157,6 +161,8 @@ def render_payments(r: dict) -> str:
     out = [f"{r['name']} ({r['code']}): payment account {'linked' if r['payments_linked'] else 'NOT linked'}, "
            f"online payments {'ON' if r['online_payments'] else 'off'}, print mode {r['print_mode']}"
            + ("." if r["payments_changed"] else " (nothing changed).")]
+    if r.get("payment_rail") == "upi_direct":
+        out.append("Paid straight to the shop's UPI ID: the shopkeeper's approval confirms each payment, and money owed back is returned by hand.")
     if r["online_payments"] and r["print_mode"] == "auto":
         out.append("A paid order prints by itself, with nobody approving it. Customers can only pay while a shop computer is on.")
     elif r["online_payments"]:
@@ -183,6 +189,7 @@ def main(argv=None) -> int:
     a = sub.add_parser("rename"); a.add_argument("code"); a.add_argument("name")
     a = sub.add_parser("payments"); a.add_argument("code")
     a.add_argument("--link", metavar="MERCHANT_ID", help="the shop's own FinFlow merchant id"); a.add_argument("--unlink", action="store_true")
+    a.add_argument("--rail", choices=["upi_direct", "verified"], help="how the linked account is paid; a new link is 'verified' unless this says otherwise")
     a.add_argument("--on", action="store_true"); a.add_argument("--off", action="store_true"); a.add_argument("--mode", choices=["manual", "auto"])
     a = sub.add_parser("shop-link"); a.add_argument("code"); a.add_argument("--label", default="owner")
     a = sub.add_parser("purge"); a.add_argument("code"); a.add_argument("order", help="the 4-character order code the customer sees")

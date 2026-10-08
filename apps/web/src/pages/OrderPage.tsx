@@ -280,13 +280,13 @@ export default function OrderPage() {
     payBox = <>
       {amount && <p className="pay"><strong>{amount}</strong> · pay online</p>}
       {payButton}
-      <p className="meta">{minutesLeft > 0 ? `Pay within ${minutesLeft} min. ` : ""}The shop sees your request once it is paid.</p>
+      <p className="meta">{minutesLeft > 0 ? `Pay within ${minutesLeft} min. ` : ""}{direct ? "After paying, press “I have paid” so the shop sees your request." : "The shop sees your request once it is paid."}</p>
     </>;
   } else if (paid === "failed") {
     payBox = open
       ? <><p role="alert" className="error">Payment did not go through. Try again.</p>{payButton}</>
       : order.status === "cancelled" ? null     // the customer cancelled before paying: nothing ran out
-      : <p>Payment was not completed in time. Start a new order.</p>;
+      : <p>Payment was not completed in time. Start a new order.{direct ? " If you did pay, show the payment at the counter." : ""}</p>;
   }
   const refundAmount = order.refund_paise > 0 ? rupees(order.refund_paise) : "Your payment";
   // On the direct rail a refund that is "failed" is not a fault: it means the shop hands the money back itself.

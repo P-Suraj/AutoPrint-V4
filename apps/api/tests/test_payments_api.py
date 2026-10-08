@@ -239,7 +239,7 @@ def test_a_message_is_used_only_when_it_is_signed_fresh_and_about_exactly_our_pa
     assert hook(api, captured(fake, intent, payment_id="pi_nobody")).status_code == 503       # a reference we do not know yet
     junk = b"this is not json"
     assert api.post("/v1/webhooks/finflow", content=junk, headers={"X-FinFlow-Signature": sign(fake.secret, junk), "X-FinFlow-Event-Id": "x"}).status_code == 200
-    assert hook(api, fake.event("payment.voided", intent, {"payment_id": intent, "environment": "sandbox"})).status_code == 200
+    assert hook(api, fake.event("payment.created", intent, {"payment_id": intent, "environment": "sandbox"})).status_code == 200   # not acted on
     assert hook(api, fake.event("payment.captured", intent, {"environment": "sandbox", "payment_id": 7})).status_code == 200
     assert payment(raw_db, f)[0] == "pending" and events(raw_db, f, "payment.mismatch") == 0
 
@@ -466,6 +466,271 @@ def test_a_shopkeeper_saying_it_did_not_print_sends_the_price_back(api, fake, ra
     assert agent.post(f"/jobs/{claim['job_id']}/resolve", json={"resolution": "retry"}).status_code == 409   # the money went back
 
 
+# ------------------------------------------------------------------ UPI straight to the shop (rail "upi_direct")
+UPI = {"upi_id": "  Ravi.Prints@OkAxis ", "payee_name": " Ravi Prints "}
+
+
+def set_upi(client, key, **changes):
+    return client.post("/v1/shop/payments/upi", headers=H(key), json={**UPI, **changes})
+
+
+def upi_shop(api, shop, api_db_url):
+    """The shopkeeper types his UPI ID and switches online payments on, on the dashboard. Returns his key."""
+    key = key_for(api_db_url, shop.code)
+    assert set_upi(api, key).status_code == 200
+    assert api.post("/v1/shop/settings", headers=H(key), json={"online_payments": True}).status_code == 200
+    return key
+
+
+def said_paid(api, shop, fake, pages=3):
+    """An order sent and paid as far as a customer can take it: "I have paid" pressed and the message delivered."""
+    f = sent(api, shop, pages)
+    f.intent = paying(f)
+    assert fake.claim(f.intent) and fake.flush() == [200]
+    return f
+
+
+def test_the_shopkeeper_types_his_upi_id_and_that_is_the_whole_set_up(api, off, fake, shop, raw_db, api_db_url, monkeypatch):
+    key = key_for(api_db_url, shop.code)
+    now = api.get("/v1/shop/settings", headers=H(key)).json()
+    assert (now["payments_can_be_set_up"], now["payments_available"], now["payment_rail"], now["upi_id"], now["upi_payee_name"],
+            now["auto_available"]) == (True, False, None, None, None, False)
+
+    # refused before anything is sent to the payment service
+    for bad in ("ravi@", "@okaxis", "r@okaxis", "ravi@o", "ravi@1bank", "ravi prints@okaxis", "ravi@ok-axis", "ravi@ok@axis"):
+        r = set_upi(api, key, upi_id=bad)
+        assert r.status_code == 422 and err(r) == "invalid_upi_id", bad
+    assert err(set_upi(api, key, upi_id="a@b")) == "invalid_request" and err(set_upi(api, key, payee_name="   ")) == "invalid_request"
+    assert set_upi(api, "0" * 64).status_code == 401
+    assert fake.merchants == {}
+    api.headers["X-Forwarded-For"] = address()
+
+    # the payment service cannot be reached, or refuses the UPI ID itself: said so, nothing stored
+    fake.down = True
+    r = set_upi(api, key)
+    assert r.status_code == 503 and err(r) == "payments_unavailable"
+    fake.down = False
+    with monkeypatch.context() as m:
+        m.setattr(fake, "upsert_merchant", lambda **_: (_ for _ in ()).throw(FinFlowError("refused", "invalid_upi_id")))
+        r = set_upi(api, key)
+        assert r.status_code == 422 and err(r) == "invalid_upi_id"
+    r = set_upi(off, key)                                                      # an API with no payment service
+    assert r.status_code == 503 and err(r) == "payments_unavailable"
+    assert off.get("/v1/shop/settings", headers=H(key)).json()["payments_can_be_set_up"] is False
+    assert raw_db.rows("SELECT finflow_merchant_id, payment_rail, upi_vpa FROM ap.shops WHERE id = %s", (shop.id,)) == [(None, None, None)]
+
+    done = set_upi(api, key)
+    assert done.status_code == 200, done.text
+    v = done.json()
+    assert (v["payments_available"], v["payment_rail"], v["upi_id"], v["upi_payee_name"], v["auto_available"], v["online_payments"],
+            v["print_mode"]) == (True, "upi_direct", "ravi.prints@okaxis", "Ravi Prints", False, False, "manual")
+    merchant = fake.merchants[str(shop.id)]                                    # the shop's own id is its name there
+    assert merchant.id.startswith("m_") and (merchant.rail, merchant.upi_vpa) == ("upi_direct", "ravi.prints@okaxis")
+    assert raw_db.one("SELECT finflow_merchant_id FROM ap.shops WHERE id = %s", (shop.id,)) == merchant.id
+    assert api.get(f"/v1/shops/{shop.code}").json()["online_payments"] is False             # set up is not switched on
+
+    on = api.post("/v1/shop/settings", headers=H(key), json={"online_payments": True})
+    assert on.status_code == 200 and on.json()["online_payments"] is True
+    assert api.post("/v1/shop/settings", headers=H(key), json={"print_mode": "auto"}).status_code == 422     # a person must confirm
+    assert api.get(f"/v1/shops/{shop.code}").json()["online_payments"] is True
+
+    # changing the UPI ID later is the same step: the same account at the payment service, payments stay on
+    changed = set_upi(api, key, upi_id="ravi2@ybl").json()
+    assert (changed["upi_id"], changed["online_payments"]) == ("ravi2@ybl", True)
+    assert list(fake.merchants) == [str(shop.id)] and fake.merchants[str(shop.id)].id == merchant.id
+    logged = [e[0] for e in raw_db.rows("SELECT data FROM ap.events WHERE shop_id = %s ORDER BY id", (shop.id,))]
+    assert "okaxis" not in json.dumps(logged) and "ybl" not in json.dumps(logged)
+
+    # the founder unlinking the account takes the UPI ID shown to the shopkeeper away with it
+    assert api.post("/v1/internal/shop-update", headers=TOKEN, json={"code": shop.code, "finflow_merchant_id": None}).status_code == 200
+    assert raw_db.rows("SELECT finflow_merchant_id, payment_rail, upi_vpa, upi_payee_name, online_payments FROM ap.shops WHERE id = %s",
+                       (shop.id,)) == [(None, None, None, None, False)]
+
+    api.headers["X-Forwarded-For"] = address()                                 # 10 tries per 10 minutes per address
+    assert [set_upi(api, key, upi_id="nobody").status_code for _ in range(11)] == [422] * 10 + [429]
+
+
+def test_upi_the_customer_says_paid_and_the_shopkeepers_approval_is_the_confirmation(api, fake, shop, raw_db, api_db_url):
+    upi_shop(api, shop, api_db_url)
+    agent = Agent(api, shop, raw_db)
+    f = sent(api, shop)
+    v = f.view().json()
+    assert (v["payment_status"], v["payment_claimed"], v["payment_rail"]) == ("pending", False, "upi_direct")
+    left = datetime.fromisoformat(v["pay_by"]) - datetime.now(timezone.utc)
+    assert timedelta(minutes=19) < left <= timedelta(minutes=20)
+
+    first = pay(f)
+    assert first.status_code == 200 and pay(f).json() == first.json() and len(fake.intents) == 1
+    intent = fake.intents[first.json()["checkout_url"].rsplit("/", 1)[1]]
+    assert (intent.rail, intent.merchant_id, intent.amount_paise) == ("upi_direct", fake.merchants[str(shop.id)].id, 600)
+    assert fake._extra[intent.id]["label"] == v["short_code"]
+    assert agent.poll().json()["jobs"] == []                                   # the shop never sees an unpaid request
+
+    page = api.get(f"/v1/dev-finflow/checkout/{intent.id}")
+    assert "I have paid (test)" in page.text and "Ravi Prints, ravi.prints@okaxis" in page.text and "Pay (test)" not in page.text
+    # a customer can never move a payment further than "says paid"
+    assert api.post(f"/v1/dev-finflow/checkout/{intent.id}/pay", follow_redirects=False).status_code == 303
+    assert not fake.capture(intent.id) and fake.intents[intent.id].status == "created" and fake.events == []
+    done = api.post(f"/v1/dev-finflow/checkout/{intent.id}/claimed", follow_redirects=False)
+    assert done.status_code == 303 and done.headers["location"] == f"http://web.test/o/{f.order_id}?from=payment"
+    assert api.post(f"/v1/dev-finflow/checkout/{intent.id}/claimed", follow_redirects=False).status_code == 303      # pressed twice
+    assert fake.intents[intent.id].status == "claimed" and events(raw_db, f, "payment.claimed") == 1
+
+    # "customer says paid": in front of the shopkeeper, not paid, and nothing prints on the customer's word
+    v = f.view().json()
+    assert (v["payment_status"], v["payment_claimed"], v["jobs"][0]["status"]) == ("pending", True, "awaiting_approval")
+    assert v["pay_by"] is None and v["approval_expires_at"] is not None
+    jobs = agent.poll().json()["jobs"]
+    assert len(jobs) == 1 and (jobs[0]["status"], jobs[0]["payment_status"], jobs[0]["payment_rail"]) == ("awaiting_approval", "pending", "upi_direct")
+    assert agent.post("/claim").json()["status"] == "no_job"
+    report = api.get(f"/v1/internal/report/{shop.code}", headers=TOKEN).json()["online_payments"]
+    assert (report["orders_paid"], report["orders_said_paid_not_confirmed"]) == (0, 1)
+
+    # his approval is the confirmation; the payment service is told afterwards
+    assert agent.post(f"/jobs/{jobs[0]['job_id']}/approve").status_code == 200
+    assert payment(raw_db, f)[0] == "paid" and fake.intents[intent.id].status == "captured"
+    assert events(raw_db, f, "payment.confirmed_by_shop") == 1 and fake.events == []          # its "captured" message was accepted
+    assert raw_db.one("SELECT count(*) FROM ap.refunds WHERE order_id = %s", (f.order_id,)) == 0
+    mine = agent.poll().json()["jobs"][0]
+    assert (mine["status"], mine["payment_status"]) == ("approved", "paid") and f.view().json()["payment_status"] == "paid"
+    assert agent.post(f"/jobs/{jobs[0]['job_id']}/approve").status_code == 200                # again: nothing more happens
+    assert events(raw_db, f, "payment.confirmed_by_shop") == 1
+    claim = agent.post("/claim").json()
+    assert claim["status"] == "claimed" and claim["job_id"] == jobs[0]["job_id"]
+    report = api.get(f"/v1/internal/report/{shop.code}", headers=TOKEN).json()["online_payments"]
+    assert (report["orders_paid"], report["orders_said_paid_not_confirmed"]) == (1, 0)
+
+
+def test_upi_approving_does_not_depend_on_the_payment_service(api, fake, shop, raw_db, api_db_url):
+    upi_shop(api, shop, api_db_url)
+    agent = Agent(api, shop, raw_db)
+    f = said_paid(api, shop, fake)
+    fake.down = True                                                           # it cannot be told
+    assert agent.post(f"/jobs/{f.submitted['job_ids'][0]}/approve").status_code == 200
+    assert payment(raw_db, f)[0] == "paid" and fake.intents[f.intent].status == "claimed"
+    assert agent.post("/claim").json()["status"] == "claimed"
+
+
+def test_upi_rejecting_what_the_customer_called_paid_closes_the_order_with_nothing_to_send_back(api, fake, shop, raw_db, api_db_url):
+    upi_shop(api, shop, api_db_url)
+    agent = Agent(api, shop, raw_db)
+    f = said_paid(api, shop, fake)
+    assert agent.post(f"/jobs/{f.submitted['job_ids'][0]}/reject", json={}).status_code == 200   # the money never arrived
+    v = f.view().json()
+    assert (v["status"], v["payment_status"], v["jobs"][0]["status"], v["refund_status"], v["refund_paise"]) == ("closed", "failed", "rejected", None, 0)
+    assert fake.refunds == {} and raw_db.one("SELECT count(*) FROM ap.refunds WHERE order_id = %s", (f.order_id,)) == 0
+    assert api.post("/v1/internal/maintenance", headers=TOKEN).json()["refunds_sent"] == 0
+    assert agent.post(f"/jobs/{f.submitted['job_ids'][0]}/approve").status_code == 409
+
+
+def test_upi_the_price_of_a_rejected_file_of_a_paid_order_is_owed_back_by_hand(api, fake, shop, raw_db, api_db_url):
+    upi_shop(api, shop, api_db_url)
+    agent = Agent(api, shop, raw_db)
+    f = Flow(api, shop)
+    f.create_order()
+    docs = [f.upload(pdfs.blank(pages), f"file{pages}.pdf") for pages in (3, 2)]
+    assert all(f.finalize(d).status_code == 200 for d in docs)
+    quote = f.quote([{"document_id": d, "options": {}} for d in docs]).json()
+    assert f.submit(quote["quote_id"]).status_code == 200 and quote["total_paise"] == 1000
+    intent = paying(f)
+    assert fake.claim(intent) and fake.flush() == [200]
+    keep, owed = f.view().json()["jobs"]
+    assert agent.post(f"/jobs/{keep['job_id']}/approve").status_code == 200    # the shopkeeper saw the money: paid
+    assert agent.post(f"/jobs/{owed['job_id']}/reject", json={}).status_code == 200
+
+    refund = list(fake.refunds.values())
+    assert len(refund) == 1 and (refund[0]["payment_id"], refund[0]["amount_paise"], refund[0]["status"]) == (intent, owed["amount_paise"], "manual")
+    assert fake.events == []                                                   # no message follows: the answer said everything
+    assert raw_db.rows("SELECT status, external_ref, amount_paise FROM ap.refunds WHERE order_id = %s", (f.order_id,)) \
+        == [("failed", refund[0]["id"], owed["amount_paise"])]
+    v = f.view().json()
+    assert (v["refund_status"], v["refund_paise"], v["payment_status"]) == ("failed", owed["amount_paise"], "paid")
+    assert {j["job_id"]: j["refund_status"] for j in v["jobs"]} == {keep["job_id"]: None, owed["job_id"]: "failed"}
+    mine = next(j for j in agent.poll().json()["jobs"] if j["job_id"] == owed["job_id"])
+    assert (mine["status"], mine["refund_status"], mine["payment_rail"]) == ("rejected", "failed", "upi_direct")
+    assert api.get(f"/v1/internal/report/{shop.code}", headers=TOKEN).json()["online_payments"]["refunds_a_person_must_settle"] == 1
+    assert api.post("/v1/internal/maintenance", headers=TOKEN).json()["refunds_sent"] == 0 and len(fake.refunds) == 1
+    claim = agent.post("/claim").json()
+    assert claim["status"] == "claimed" and claim["job_id"] == keep["job_id"]  # the other file still prints
+
+
+def test_upi_a_lost_i_have_paid_message_is_found_by_refresh(api, fake, shop, raw_db, api_db_url):
+    upi_shop(api, shop, api_db_url)
+    f = sent(api, shop)
+    intent = paying(f)
+    assert fake.claim(intent)
+    lost, fake.events = fake.events, []                                        # the message never arrives
+    assert f.view().json()["payment_claimed"] is False
+    assert refresh(f).json() == {"payment_status": "pending"} and refresh(f).json() == {"payment_status": "pending"}
+    v = f.view().json()
+    assert (v["payment_claimed"], v["jobs"][0]["status"]) == (True, "awaiting_approval")
+    fake.events = lost                                                         # and turns up after all
+    assert fake.flush() == [200] and events(raw_db, f, "payment.claimed") == 1
+
+
+def test_upi_i_have_paid_counts_only_from_the_payment_service_and_only_on_the_upi_rail(api, fake, shop, raw_db, api_db_url):
+    upi_shop(api, shop, api_db_url)
+    agent = Agent(api, shop, raw_db)
+    f = sent(api, shop)
+    intent = paying(f)
+    message = fake.payment_event(dataclasses.replace(fake.intents[intent], status="claimed"), "created")
+    raw, headers = message
+    assert json.loads(raw)["schema_version"] == 2 and json.loads(raw)["payload"]["rail"] == "upi_direct" and json.loads(raw)["occurred_at"].endswith("Z")
+    assert hook(api, message, **{"X-FinFlow-Signature": sign("somebody else" * 4, raw)}).status_code == 401           # forged
+    assert api.post("/v1/webhooks/finflow", content=raw, headers={"X-FinFlow-Event-Id": headers["X-FinFlow-Event-Id"]}).status_code == 401
+    assert hook(api, fake.event("payment.claimed", "pi_nobody", {"payment_id": "pi_nobody", "environment": "sandbox"})).status_code == 503
+    assert hook(api, fake.event("payment.claimed", intent, {"payment_id": intent, "environment": "live"})).status_code == 200
+    assert f.view().json()["payment_claimed"] is False and agent.poll().json()["jobs"] == []
+    assert hook(api, message).status_code == 200                               # the real one
+    assert f.view().json()["payment_claimed"] is True and len(agent.poll().json()["jobs"]) == 1
+
+    # a shop whose payments a payment service confirms by itself: "I have paid" means nothing there
+    other = online_shop(raw_db)
+    g = sent(api, other)
+    theirs = paying(g)
+    assert fake.intents[theirs].rail == "verified" and not fake.claim(theirs)
+    assert hook(api, fake.payment_event(dataclasses.replace(fake.intents[theirs], status="claimed"), "created")).status_code == 200
+    v = g.view().json()
+    assert (v["payment_claimed"], v["payment_rail"], v["jobs"][0]["status"]) == (False, "verified", "awaiting_payment")
+    assert Agent(api, other, raw_db).poll().json()["jobs"] == [] and payment(raw_db, g)[0] == "pending"
+    with pytest.raises(FinFlowError):
+        fake.confirm_intent(theirs)                                            # and nobody can confirm it by word
+    assert fake.capture(theirs) and fake.flush() == [200] and payment(raw_db, g)[0] == "paid"
+
+
+def test_upi_a_payment_that_ran_out_or_was_closed_at_the_payment_service_is_closed_here(api, fake, shop, raw_db, api_db_url):
+    upi_shop(api, shop, api_db_url)
+    f = sent(api, shop)
+    first = paying(f)
+    assert fake.expire(first) and fake.flush() == [200]                        # "payment.expired"
+    v = f.view().json()
+    assert (v["payment_status"], v["payment_claimed"], v["jobs"][0]["status"]) == ("failed", False, "awaiting_payment")
+    assert not fake.claim(first)                                               # a closed payment cannot be called paid
+    second = paying(f)                                                         # the customer may try again
+    assert second != first and payment(raw_db, f) == ("pending", second, 2)
+    fake.void_intent(second)
+    assert fake.flush() == [200] and payment(raw_db, f)[0] == "failed"         # "payment.voided"
+    with pytest.raises(FinFlowError) as e:
+        fake.confirm_intent(second)
+    assert e.value.code == "payment_closed"
+
+
+def test_the_founder_tool_can_link_an_account_on_either_rail(api, shop, raw_db, monkeypatch, capsys):
+    for attr, value in (("HTTP", api), ("BASE", ""), ("token", lambda: "m" * 40)):
+        monkeypatch.setattr(ap_remote, attr, value)
+    row = lambda: raw_db.rows("SELECT finflow_merchant_id, payment_rail, online_payments, print_mode FROM ap.shops WHERE id = %s", (shop.id,))[0]  # noqa: E731
+    with pytest.raises(SystemExit):
+        ap_remote.main(["payments", shop.code, "--rail", "verified"])          # no account to say it about
+    assert ap_remote.main(["payments", shop.code, "--link", "m_upi", "--rail", "upi_direct", "--on"]) == 0
+    assert "returned by hand" in capsys.readouterr().out and row() == ("m_upi", "upi_direct", True, "manual")
+    with pytest.raises(SystemExit):
+        ap_remote.main(["payments", shop.code, "--mode", "auto"])              # nothing prints by itself on a UPI ID
+    assert ap_remote.main(["payments", shop.code, "--rail", "verified", "--mode", "auto"]) == 0
+    assert "returned by hand" not in capsys.readouterr().out and row() == ("m_upi", "verified", True, "auto")
+    assert ap_remote.main(["payments", shop.code, "--rail", "upi_direct"]) == 0 and row() == ("m_upi", "upi_direct", True, "manual")
+    assert ap_remote.main(["payments", shop.code, "--link", "m_other"]) == 0 and row() == ("m_other", "verified", True, "manual")
+
+
 # ------------------------------------------------------------------ settings
 def test_the_founder_links_the_account_and_the_shopkeeper_switches_payments_on(api, off, shop, raw_db, api_db_url, monkeypatch, capsys):
     key = key_for(api_db_url, shop.code)
@@ -485,7 +750,7 @@ def test_the_founder_links_the_account_and_the_shopkeeper_switches_payments_on(a
     assert ap_remote.main(["payments", shop.code, "--link", "  m_shop_account_77 "]) == 0
     out = capsys.readouterr().out
     assert "payment account linked, online payments off, print mode manual." in out and "m_shop_account_77" not in out
-    assert raw_db.one("SELECT finflow_merchant_id FROM ap.shops WHERE id = %s", (shop.id,)) == "m_shop_account_77"
+    assert raw_db.rows("SELECT finflow_merchant_id, payment_rail FROM ap.shops WHERE id = %s", (shop.id,)) == [("m_shop_account_77", "verified")]
     assert api.get(f"/v1/shops/{shop.code}").json()["online_payments"] is False
 
     # linked: the shopkeeper may now switch it on, choose the mode, and switch it off again
@@ -517,10 +782,12 @@ def test_the_founder_links_the_account_and_the_shopkeeper_switches_payments_on(a
     capsys.readouterr()
     assert ap_remote.main(["payments", shop.code, "--unlink"]) == 0
     assert "payment account NOT linked, online payments off, print mode manual." in capsys.readouterr().out
-    assert raw_db.rows("SELECT finflow_merchant_id, online_payments, print_mode FROM ap.shops WHERE id = %s", (shop.id,)) == [(None, False, "manual")]
+    assert raw_db.rows("SELECT finflow_merchant_id, payment_rail, online_payments, print_mode FROM ap.shops WHERE id = %s", (shop.id,)) \
+        == [(None, None, False, "manual")]
     logged = [e[0] for e in raw_db.rows("SELECT data FROM ap.events WHERE shop_id = %s AND type = 'shop.updated' ORDER BY id", (shop.id,))]
     assert [e["payments_linked"] for e in logged] == [True, True, True, True, False] and "m_shop_account_77" not in json.dumps(logged)
-    for body in ({"online_payments": "yes"}, {"print_mode": "fast"}, {"finflow_merchant_id": 7}, {"finflow_merchant_id": "  "}):
+    for body in ({"online_payments": "yes"}, {"print_mode": "fast"}, {"finflow_merchant_id": 7}, {"finflow_merchant_id": "  "},
+                 {"payment_rail": "cash"}, {"payment_rail": "verified"}):                # the last: a rail with no account
         assert api.post("/v1/internal/shop-update", headers=TOKEN, json={"code": shop.code, **body}).status_code == 422, body
     assert api.post("/v1/internal/shop-update", json={"code": shop.code, "online_payments": False}).status_code == 401
 
@@ -581,55 +848,112 @@ def test_a_signature_is_the_hmac_of_the_exact_bytes():
 
 
 # ------------------------------------------------------------------ the real client (request building and parsing only)
-def test_the_real_client_sends_the_documented_requests_and_reads_the_answers():
+def test_the_real_client_speaks_finflow_v2_as_its_spec_says():
+    """F:\\Projects\\finflow-V2\\SPEC.md section 5.1, against a mock transport. Not the real service."""
     seen = []
+    a_payment = {"id": "pi_1", "status": "created", "rail": "upi_direct", "checkout_url": "http://127.0.0.1:8100/pay/0123abcd",
+                 "external_order_id": "o-1", "external_quote_id": "q-1", "quote_hash": "a" * 64, "merchant_id": "m_1",
+                 "amount_paise": 600, "currency": "INR", "environment": "sandbox", "expires_at": "2026-10-07T04:45:00Z",
+                 "claimed_at": None, "captured_at": None}
+
+    def refused(status, code):
+        return httpx.Response(status, json={"error": {"code": code, "message": "words that must not travel: key-123"}})
 
     def service(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        path = request.url.path
-        if path == "/internal/v1/payment-intents":
-            return httpx.Response(201, json={"id": "pi_1", "status": "created", "checkout_url": "https://pay.example/c/pi_1",
-                                             "external_order_id": "o-1", "external_quote_id": "q-1", "amount_paise": 600,
-                                             "currency": "INR", "merchant_id": "m_1", "environment": "sandbox"})
-        if path == "/internal/v1/payment-intents/pi_1":                        # the other spelling, and no checkout link
-            return httpx.Response(200, json={"id": "pi_1", "status": "CAPTURED", "externalOrderId": "o-1", "externalQuoteId": "q-1",
-                                             "amountPaise": 600, "currency": "INR", "merchantId": "m_1", "environment": "sandbox"})
-        if path == "/internal/v1/payment-intents/pi_1/cancel-or-void":
-            return httpx.Response(409, json={"error": "already voided"})
-        if path == "/internal/v1/refunds":
-            return httpx.Response(201, json={"id": "rf_1", "status": "pending"})
-        if path == "/internal/v1/payment-intents/pi_text":
+        route = (request.method, request.url.path.removeprefix("/internal/v1"))
+        body = json.loads(request.content) if request.content else None
+        if route == ("PUT", "/merchants/shop-1"):
+            if "@" not in body["upi_vpa"]:
+                return refused(422, "invalid_upi_id")
+            return httpx.Response(200, json={"merchant_id": "m_1", "external_ref": "shop-1", "display_name": body["display_name"],
+                                             "rail": "upi_direct", "upi_vpa": body["upi_vpa"].lower(),
+                                             "upi_payee_name": body["upi_payee_name"], "auto_confirm": False})
+        if route == ("POST", "/payment-intents"):
+            return httpx.Response(201, json=a_payment)
+        if route == ("GET", "/payment-intents/pi_1"):
+            return httpx.Response(200, json={**a_payment, "status": "claimed", "claimed_at": "2026-10-07T04:40:00Z"})
+        if route == ("POST", "/payment-intents/pi_1/cancel-or-void"):
+            return httpx.Response(200, json={**a_payment, "status": "voided"})
+        if route == ("POST", "/payment-intents/pi_1/confirm"):
+            return httpx.Response(200, json={**a_payment, "status": "captured"})
+        if route == ("POST", "/payment-intents/pi_closed/confirm"):
+            return refused(409, "payment_closed")
+        if route == ("POST", "/refunds"):
+            if body["payment_id"] == "pi_open":
+                return refused(409, "not_captured")
+            return httpx.Response(201, json={"id": "rf_1", "payment_id": body["payment_id"], "amount_paise": body["amount_paise"],
+                                             "status": "manual" if body["payment_id"] == "pi_1" else "pending"})
+        if route == ("GET", "/payment-intents/pi_text"):
             return httpx.Response(200, text="<html>gateway</html>")
-        if path == "/internal/v1/payment-intents/pi_down":
+        if route == ("GET", "/payment-intents/pi_list"):
+            return httpx.Response(200, json=["pi_list"])
+        if route == ("GET", "/payment-intents/pi_down"):
             raise httpx.ConnectError("no route to finflow.example with key key-123")
-        return httpx.Response(500, json={"secret": "inside"})
+        return httpx.Response(500, json={"error": {"code": "Not A Code: key-123", "message": "inside"}})
 
     ff = HttpFinFlow("https://finflow.example/", "key-123", "sandbox", transport=httpx.MockTransport(service))
+
+    shop = dict(external_ref="shop-1", display_name="Ravi Prints", upi_vpa="Ravi@OkAxis", upi_payee_name="Ravi")
+    merchant = ff.upsert_merchant(**shop)
+    assert (merchant.id, merchant.rail, merchant.upi_vpa, merchant.upi_payee_name) == ("m_1", "upi_direct", "ravi@okaxis", "Ravi")
+    r = seen[0]
+    assert r.method == "PUT" and str(r.url) == "https://finflow.example/internal/v1/merchants/shop-1"
+    assert json.loads(r.content) == {"display_name": "Ravi Prints", "upi_vpa": "Ravi@OkAxis", "upi_payee_name": "Ravi"}
+    ff.upsert_merchant(**{**shop, "upi_vpa": "ravi2@ybl"})
+    ff.upsert_merchant(**shop)                 # back to the first UPI ID: a new key, or FinFlow would replay its old answer
+    keys = [q.headers["idempotency-key"] for q in seen]
+    assert len(set(keys)) == 3 and "okaxis" not in "".join(keys).lower() and "shop-1" not in "".join(keys)
+    with pytest.raises(FinFlowError) as e:
+        ff.upsert_merchant(**{**shop, "upi_vpa": "ravi"})
+    assert e.value.code == "invalid_upi_id" and "key-123" not in str(e.value)
+
+    del seen[:]
     when = datetime(2026, 10, 7, 10, 15, tzinfo=timezone(timedelta(hours=5, minutes=30)))
-    made = ff.create_intent(idempotency_key="idem-1", order_id="o-1", quote_id="q-1", quote_hash="a" * 64, merchant_id="m_1",
-                            amount_paise=600, expires_at=when, return_url="https://web.example/o/o-1?from=payment")
-    assert (made.id, made.status, made.checkout_url, made.amount_paise) == ("pi_1", "created", "https://pay.example/c/pi_1", 600)
+    order = dict(idempotency_key="idem-1", order_id="o-1", quote_id="q-1", quote_hash="a" * 64, merchant_id="m_1",
+                 amount_paise=600, expires_at=when, return_url="https://web.example/o/o-1?from=payment")
+    made = ff.create_intent(**order, label="36YZ")
+    assert (made.id, made.status, made.rail, made.checkout_url, made.amount_paise, made.order_id, made.quote_id, made.merchant_id,
+            made.environment) == ("pi_1", "created", "upi_direct", "http://127.0.0.1:8100/pay/0123abcd", 600, "o-1", "q-1", "m_1", "sandbox")
     r = seen[0]
     assert r.method == "POST" and str(r.url) == "https://finflow.example/internal/v1/payment-intents"
-    assert (r.headers["x-service-key"], r.headers["x-service-key-id"], r.headers["x-service-environment"], r.headers["idempotency-key"]) \
-        == ("key-123", "key-v1", "sandbox", "idem-1")
+    assert (r.headers["x-service-key"], r.headers["x-service-environment"], r.headers["idempotency-key"]) == ("key-123", "sandbox", "idem-1")
     assert json.loads(r.content) == {
-        "external_order_id": "o-1", "external_quote_id": "q-1", "quote_hash": "a" * 64, "customer_id": "o-1", "merchant_id": "m_1",
-        "amount_paise": 600, "currency": "INR", "purpose": "print_base_price", "expires_at": "2026-10-07T04:45:00Z",
-        "return_url": "https://web.example/o/o-1?from=payment"}
+        "external_order_id": "o-1", "external_quote_id": "q-1", "quote_hash": "a" * 64, "merchant_id": "m_1", "amount_paise": 600,
+        "currency": "INR", "expires_at": "2026-10-07T04:45:00Z", "return_url": "https://web.example/o/o-1?from=payment", "label": "36YZ"}
+    ff.create_intent(**order, label="not a label")                             # one FinFlow would refuse is left out
+    ff.create_intent(**order)
+    assert "label" not in json.loads(seen[1].content) and "label" not in json.loads(seen[2].content)
 
-    read = ff.get_intent("pi_1")
-    assert (read.status, read.order_id, read.quote_id, read.amount_paise, read.merchant_id, read.environment, read.checkout_url) \
-        == ("captured", "o-1", "q-1", 600, "m_1", "sandbox", None)
-    assert seen[1].method == "GET" and seen[1].headers["x-service-environment"] == "sandbox" and "idempotency-key" not in seen[1].headers
-    ff.void_intent("pi_1")                                                     # "already closed" is not a failure
-    assert seen[2].url.path.endswith("/payment-intents/pi_1/cancel-or-void")
-    assert ff.create_refund(idempotency_key="idem-2", payment_id="pi_1", cancellation_id="c-1", amount_paise=200, reason="rejected") == "rf_1"
-    assert seen[3].headers["idempotency-key"] == "idem-2"
-    assert json.loads(seen[3].content) == {"payment_id": "pi_1", "external_cancellation_id": "c-1", "amount_paise": 200, "reason": "rejected"}
+    del seen[:]
+    assert ff.get_intent("pi_1").status == "claimed"
+    ff.void_intent("pi_1")
+    ff.confirm_intent("pi_1")
+    ff.confirm_intent("pi_1")
+    assert [(q.method, q.url.path.removeprefix("/internal/v1")) for q in seen] == [
+        ("GET", "/payment-intents/pi_1"), ("POST", "/payment-intents/pi_1/cancel-or-void"),
+        ("POST", "/payment-intents/pi_1/confirm"), ("POST", "/payment-intents/pi_1/confirm")]
+    assert "idempotency-key" not in seen[0].headers and json.loads(seen[2].content) == {"confirmed_by": "merchant"}
+    assert seen[2].headers["idempotency-key"] == seen[3].headers["idempotency-key"] != seen[1].headers["idempotency-key"]
+    with pytest.raises(FinFlowError) as e:
+        ff.confirm_intent("pi_closed")
+    assert e.value.code == "payment_closed"
 
-    for failing in ("pi_text", "pi_down", "pi_500"):
+    del seen[:]
+    refund = dict(idempotency_key="idem-2", cancellation_id="c-1", amount_paise=200, reason="rejected")
+    owed = ff.create_refund(payment_id="pi_1", **refund)
+    assert (owed.id, owed.status) == ("rf_1", "manual") and ff.create_refund(payment_id="pi_2", **refund).status == "accepted"
+    assert seen[0].headers["idempotency-key"] == "idem-2"
+    assert json.loads(seen[0].content) == {"payment_id": "pi_1", "external_cancellation_id": "c-1", "amount_paise": 200, "reason": "rejected"}
+    with pytest.raises(FinFlowError) as e:
+        ff.create_refund(payment_id="pi_open", **refund)
+    assert e.value.code == "not_captured"
+
+    # every request carries the two service headers, every POST and PUT a key, and no failure carries anything secret
+    for failing in ("pi_text", "pi_list", "pi_down", "pi_500"):
         with pytest.raises(FinFlowError) as e:
             ff.get_intent(failing)
         assert "key-123" not in str(e.value) and "finflow.example" not in str(e.value) and "inside" not in str(e.value)
-        assert e.value.__cause__ is None
+        assert e.value.__cause__ is None and e.value.code is None
+    assert all(q.headers["x-service-key"] == "key-123" and q.headers["x-service-environment"] == "sandbox" for q in seen)
+    assert all(("idempotency-key" in q.headers) == (q.method in ("POST", "PUT")) for q in seen)

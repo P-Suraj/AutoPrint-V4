@@ -147,15 +147,18 @@ def offline_tracking(db: Database) -> Optional[Any]:
 
 def online_payments(db: Database, p: dict) -> Optional[dict]:
     """Orders of the window that were to be paid online, and the refunds asked for in it. None when migration 0023
-    is not applied. A refund in "failed" was not completed by the payment service: a person has to settle it."""
+    is not applied. A refund in "failed" was not completed by the payment service: a person has to settle it (on
+    the UPI rail that is every refund: the shopkeeper returns the money himself). "said paid, not confirmed": the
+    customer pressed "I have paid" and the shopkeeper has not approved, or rejected it."""
     if not db.one("SELECT to_regclass('ap.refunds') IS NOT NULL")[0]:
         return None
-    paid, not_paid = db.one("SELECT count(*) FILTER (WHERE p.paid_at IS NOT NULL), count(*) FILTER (WHERE p.paid_at IS NULL) "
-                            "FROM ap.payments p JOIN ap.orders o ON o.id = p.order_id "
-                            "WHERE o.shop_id = %(shop)s AND o.created_at > %(start)s AND p.mode = 'finflow'", p)
+    paid, not_paid, said = db.one("SELECT count(*) FILTER (WHERE p.paid_at IS NOT NULL), count(*) FILTER (WHERE p.paid_at IS NULL), "
+                                  "count(*) FILTER (WHERE p.paid_at IS NULL AND to_jsonb(p)->>'claimed_at' IS NOT NULL) "
+                                  "FROM ap.payments p JOIN ap.orders o ON o.id = p.order_id "
+                                  "WHERE o.shop_id = %(shop)s AND o.created_at > %(start)s AND p.mode = 'finflow'", p)
     refunds = dict(db.rows("SELECT r.status, count(*) FROM ap.refunds r JOIN ap.orders o ON o.id = r.order_id "
                            "WHERE o.shop_id = %(shop)s AND r.requested_at > %(start)s GROUP BY 1", p))
-    return {"orders_paid": paid, "orders_not_paid": not_paid, "refunds": refunds,
+    return {"orders_paid": paid, "orders_not_paid": not_paid, "orders_said_paid_not_confirmed": said, "refunds": refunds,
             "refunds_a_person_must_settle": refunds.get("failed", 0)}
 
 

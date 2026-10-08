@@ -373,7 +373,7 @@ describe("paying the shop by UPI", () => {
     open();
     await tick(0);
     expect(payButton()).toBeTruthy();
-    expect(screen.getByText("Pay within 20 min. The shop sees your request once it is paid.")).toBeTruthy();
+    expect(screen.getByText("Pay within 20 min. After paying, press “I have paid” so the shop sees your request.")).toBeTruthy();
     expect(screen.queryByText("Say this code at the counter")).toBeNull();
     expect(refreshPayment).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(payButton()!); });
@@ -441,7 +441,7 @@ describe("paying the shop by UPI", () => {
     getOrder.mockResolvedValue(upi({ payment_status: "failed", pay_by: null, order: "expired", job: "expired" }));
     open();
     await tick(0);
-    expect(screen.getByText("Payment was not completed in time. Start a new order.")).toBeTruthy();
+    expect(screen.getByText("Payment was not completed in time. Start a new order. If you did pay, show the payment at the counter.")).toBeTruthy();
     cleanup();
     // cancelled by the customer after saying paid: only where to get the money back
     getOrder.mockResolvedValue(claimed({ payment_status: "failed", pay_by: null, order: "cancelled", job: "cancelled", file: {} }));
