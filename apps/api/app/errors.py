@@ -45,6 +45,7 @@ CATALOG: dict[str, ApiError] = {e.code: e for e in [
     ApiError("payment_too_late", 410, "The time to pay for this order has passed. Please start a new order."),
     ApiError("payments_unavailable", 503, "Online payment is not available right now. Please ask at the counter."),
     ApiError("shop_not_ready", 409, "The shop's computer is not on right now. Please ask at the counter."),
+    ApiError("invalid_upi_id", 422, "That UPI ID does not look right. It looks like name@bank."),
     ApiError("try_again", 503, "The service is busy. Please try again."),
     # shop/agent-facing
     ApiError("unauthorized", 401, "This device is not authorised."),

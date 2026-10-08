@@ -25,8 +25,15 @@
 -- service (FinFlow) confirmed, and which refunds the API must ask it for. The API verifies every confirmation
 -- before calling these functions.
 --
--- Timers: 15 minutes to pay after sending; 1 hour for the shopkeeper to approve, counted from the payment; an AUTO
+-- Timers: 20 minutes to pay after sending; 1 hour for the shopkeeper to approve, counted from the payment; an AUTO
 -- job nobody picked up for 15 minutes falls back to needing approval; a failed paid job is refunded after 1 hour.
+--
+-- Two ways the money can reach the shop (the "rail", a shop setting copied onto each payment):
+--   upi_direct   the customer pays the shop's own UPI ID from a UPI app. Nobody but the shopkeeper can see that money
+--                arrive, so the customer's "I have paid" only puts the request in front of the shopkeeper
+--                (ap.payment_claimed), and HIS approval is the confirmation (ap.approve_job marks the payment paid).
+--                MANUAL only: nothing prints by itself on this rail. Money owed back is returned by the shopkeeper.
+--   verified     a payment service confirms the money by itself (ap.payment_captured). AUTO is possible.
 --
 -- Safe to run twice. Order of deployment: the API in use before this file keeps working (the two functions whose
 -- arguments grew have defaults for the new ones).
@@ -35,12 +42,17 @@
 ALTER TABLE ap.shops ADD COLUMN IF NOT EXISTS online_payments boolean NOT NULL DEFAULT false;
 ALTER TABLE ap.shops ADD COLUMN IF NOT EXISTS print_mode text NOT NULL DEFAULT 'manual';
 ALTER TABLE ap.shops ADD COLUMN IF NOT EXISTS finflow_merchant_id text;
+ALTER TABLE ap.shops ADD COLUMN IF NOT EXISTS payment_rail text;
+ALTER TABLE ap.shops ADD COLUMN IF NOT EXISTS upi_vpa text;                 -- shown back to the shopkeeper; the payment service holds the one that is used
+ALTER TABLE ap.shops ADD COLUMN IF NOT EXISTS upi_payee_name text;
+ALTER TABLE ap.shops DROP CONSTRAINT IF EXISTS shops_payment_rail_check;
+ALTER TABLE ap.shops ADD CONSTRAINT shops_payment_rail_check CHECK (payment_rail IN ('upi_direct', 'verified'));
 ALTER TABLE ap.shops DROP CONSTRAINT IF EXISTS shops_print_mode_check;
 ALTER TABLE ap.shops ADD CONSTRAINT shops_print_mode_check
-  CHECK (print_mode IN ('manual', 'auto') AND (print_mode = 'manual' OR online_payments));
+  CHECK (print_mode IN ('manual', 'auto') AND (print_mode = 'manual' OR (online_payments AND payment_rail = 'verified')));
 ALTER TABLE ap.shops DROP CONSTRAINT IF EXISTS shops_online_payments_check;
 ALTER TABLE ap.shops ADD CONSTRAINT shops_online_payments_check
-  CHECK (NOT online_payments OR length(btrim(finflow_merchant_id)) BETWEEN 1 AND 100);
+  CHECK (NOT online_payments OR (length(btrim(finflow_merchant_id)) BETWEEN 1 AND 100 AND payment_rail IS NOT NULL));
 
 -- what the shop's settings were when the order was sent: a later change never alters an order on its way
 ALTER TABLE ap.orders ADD COLUMN IF NOT EXISTS print_mode text NOT NULL DEFAULT 'manual';
@@ -49,6 +61,8 @@ ALTER TABLE ap.payments ADD COLUMN IF NOT EXISTS merchant_id text;
 ALTER TABLE ap.payments ADD COLUMN IF NOT EXISTS attempt integer NOT NULL DEFAULT 0;
 ALTER TABLE ap.payments ADD COLUMN IF NOT EXISTS paid_at timestamptz;
 ALTER TABLE ap.payments ADD COLUMN IF NOT EXISTS failed_at timestamptz;
+ALTER TABLE ap.payments ADD COLUMN IF NOT EXISTS rail text;                 -- the shop's rail when the order was sent
+ALTER TABLE ap.payments ADD COLUMN IF NOT EXISTS claimed_at timestamptz;    -- upi_direct: the customer said "I have paid"
 CREATE INDEX IF NOT EXISTS payments_paid_idx ON ap.payments (paid_at) WHERE mode = 'finflow' AND paid_at IS NOT NULL;
 
 -- true while a job was approved by a confirmed payment and not by a person
@@ -213,7 +227,7 @@ END $$;
 
 -- ---------------------------------------------------------------- sending an order
 -- The text of 0019, plus: a shop with online payments on (and a total above zero) gets jobs that wait for the
--- payment, a payment in state "pending", and 15 minutes to pay instead of the 1 hour to approve.
+-- payment, a payment in state "pending", and 20 minutes to pay instead of the 1 hour to approve.
 CREATE OR REPLACE FUNCTION ap.submit_order(p_order_id uuid, p_quote_id uuid) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE o ap.orders%ROWTYPE; q ap.quotes%ROWTYPE; sh ap.shops%ROWTYPE; job_ids jsonb; waiting integer; adding integer;
         pay ap.payments%ROWTYPE; online boolean;
@@ -239,15 +253,15 @@ BEGIN
   END IF;
 
   SELECT * INTO sh FROM ap.shops WHERE id = o.shop_id;
-  online := sh.online_payments AND sh.finflow_merchant_id IS NOT NULL AND q.total_paise > 0;
+  online := sh.online_payments AND sh.finflow_merchant_id IS NOT NULL AND sh.payment_rail IS NOT NULL AND q.total_paise > 0;
 
   UPDATE ap.quotes SET accepted_at = now() WHERE id = q.id;
   IF online THEN
     INSERT INTO ap.jobs (order_id, shop_id, document_id, quote_item_id, status)
     SELECT o.id, o.shop_id, qi.document_id, qi.id, 'awaiting_payment' FROM ap.quote_items qi WHERE qi.quote_id = q.id;
-    INSERT INTO ap.payments (order_id, amount_paise, mode, status, merchant_id)
-    VALUES (o.id, q.total_paise, 'finflow', 'pending', sh.finflow_merchant_id) RETURNING * INTO pay;
-    UPDATE ap.orders SET status = 'submitted', submitted_at = now(), expires_at = now() + interval '15 minutes',
+    INSERT INTO ap.payments (order_id, amount_paise, mode, status, merchant_id, rail)
+    VALUES (o.id, q.total_paise, 'finflow', 'pending', sh.finflow_merchant_id, sh.payment_rail) RETURNING * INTO pay;
+    UPDATE ap.orders SET status = 'submitted', submitted_at = now(), expires_at = now() + interval '20 minutes',
            print_mode = sh.print_mode, updated_at = now()
     WHERE id = o.id RETURNING * INTO o;
   ELSE
@@ -312,6 +326,33 @@ BEGIN
   UPDATE ap.payments SET external_ref = p_external_ref, updated_at = now()
    WHERE id = p.id AND status = 'pending' AND attempt = p_attempt AND external_ref IS NULL;
   RETURN jsonb_build_object('result', 'ok');
+END $$;
+
+-- upi_direct only: the customer pressed "I have paid" on the payment page. That proves nothing, so the payment stays
+-- "pending" and nothing can print; the request is now shown to the shopkeeper, who has the usual hour to look at his
+-- own UPI app and approve (which confirms the payment, see ap.approve_job) or reject.
+CREATE OR REPLACE FUNCTION ap.payment_claimed(p_event_id text, p_external_ref text) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE pa ap.payment_attempts%ROWTYPE; p ap.payments%ROWTYPE; o ap.orders%ROWTYPE; moved integer;
+BEGIN
+  IF EXISTS (SELECT 1 FROM ap.payment_events WHERE event_id = p_event_id) THEN
+    RETURN jsonb_build_object('result', 'ok', 'idempotent', true);
+  END IF;
+  SELECT * INTO pa FROM ap.payment_attempts WHERE external_ref = p_external_ref;
+  IF NOT FOUND THEN RETURN jsonb_build_object('result', 'try_again'); END IF;
+  SELECT * INTO o FROM ap.orders WHERE id = (SELECT order_id FROM ap.payments WHERE id = pa.payment_id) FOR UPDATE;
+  SELECT * INTO p FROM ap.payments WHERE id = pa.payment_id FOR UPDATE;
+  IF p.rail = 'upi_direct' AND p.status = 'pending' AND p.external_ref = p_external_ref AND p.claimed_at IS NULL
+     AND o.status = 'submitted' AND EXISTS (SELECT 1 FROM ap.jobs WHERE order_id = o.id AND status = 'awaiting_payment') THEN
+    UPDATE ap.payments SET claimed_at = now(), updated_at = now() WHERE id = p.id;
+    UPDATE ap.jobs SET status = 'awaiting_approval', updated_at = now() WHERE order_id = o.id AND status = 'awaiting_payment';
+    GET DIAGNOSTICS moved = ROW_COUNT;
+    UPDATE ap.orders SET expires_at = now() + interval '1 hour', updated_at = now() WHERE id = o.id;
+    INSERT INTO ap.payment_events (event_id, type, outcome) VALUES (p_event_id, 'payment.claimed', 'applied') ON CONFLICT DO NOTHING;
+    PERFORM ap.log_event('payment.claimed', 'customer', NULL, o.shop_id, o.id, NULL, NULL, jsonb_build_object('jobs', moved));
+    RETURN jsonb_build_object('result', 'ok', 'applied', true);
+  END IF;
+  INSERT INTO ap.payment_events (event_id, type, outcome) VALUES (p_event_id, 'payment.claimed', 'ignored') ON CONFLICT DO NOTHING;
+  RETURN jsonb_build_object('result', 'ok', 'applied', false);
 END $$;
 
 -- The payment service confirmed that money was captured. The API has already verified where the message came from;
@@ -412,6 +453,9 @@ BEGIN
          count(*) INTO live, any_job FROM ap.jobs WHERE order_id = p_order_id;
   IF any_job > 0 AND live = 0 THEN
     UPDATE ap.orders SET status = 'closed', closed_at = now(), expires_at = NULL, updated_at = now() WHERE id = p_order_id;
+    -- a payment nobody confirmed (the shopkeeper rejected a "customer says paid" request) ends with the order
+    UPDATE ap.payments SET status = 'failed', failed_at = now(), updated_at = now()
+     WHERE order_id = p_order_id AND mode = 'finflow' AND status = 'pending';
     PERFORM ap.refresh_retention(p_order_id);
     PERFORM ap.log_event('order.closed', 'system', NULL, o.shop_id, o.id, NULL, NULL);
   END IF;
@@ -443,9 +487,11 @@ BEGIN
   RETURN jsonb_build_object('result', 'ok', 'void_ref', void_ref);
 END $$;
 
--- 0002 plus the print gate.
+-- 0002 plus the print gate. On the upi_direct rail the shopkeeper's approval of a "customer says paid" request IS the
+-- confirmation that the money arrived: he is the only one who can see it. The payment becomes "paid" here, by his
+-- word, and the answer carries its reference (confirm_ref) so the API can tell the payment service.
 CREATE OR REPLACE FUNCTION ap.approve_job(p_job_id uuid, p_device_id uuid) RETURNS jsonb LANGUAGE plpgsql AS $$
-DECLARE d ap.devices%ROWTYPE; j ap.jobs%ROWTYPE; o ap.orders%ROWTYPE;
+DECLARE d ap.devices%ROWTYPE; j ap.jobs%ROWTYPE; o ap.orders%ROWTYPE; confirm_ref text;
 BEGIN
   SELECT * INTO d FROM ap.devices WHERE id = p_device_id AND status = 'active';
   IF NOT FOUND THEN RETURN jsonb_build_object('result', 'unauthorized'); END IF;
@@ -455,13 +501,19 @@ BEGIN
   IF j.status = 'approved' THEN RETURN jsonb_build_object('result', 'ok', 'idempotent', true); END IF;
   IF j.status <> 'awaiting_approval' THEN RETURN jsonb_build_object('result', 'not_actionable', 'status', j.status); END IF;
   IF o.expires_at IS NOT NULL AND o.expires_at <= now() THEN RETURN jsonb_build_object('result', 'order_expired'); END IF;
+  UPDATE ap.payments SET status = 'paid', paid_at = now(), updated_at = now()
+   WHERE order_id = o.id AND mode = 'finflow' AND rail = 'upi_direct' AND status = 'pending' AND claimed_at IS NOT NULL
+  RETURNING external_ref INTO confirm_ref;
+  IF FOUND THEN
+    PERFORM ap.log_event('payment.confirmed_by_shop', 'device', d.id, j.shop_id, j.order_id, NULL, NULL);
+  END IF;
   IF NOT ap.print_gate_open(j.order_id, j.id) THEN RETURN jsonb_build_object('result', 'payment_required'); END IF;
   UPDATE ap.jobs SET status = 'approved', approved_at = now(), auto_approved = false, updated_at = now() WHERE id = j.id;
   IF NOT EXISTS (SELECT 1 FROM ap.jobs WHERE order_id = o.id AND status = 'awaiting_approval') THEN
     UPDATE ap.orders SET expires_at = NULL, updated_at = now() WHERE id = o.id;
   END IF;
   PERFORM ap.log_event('job.approved', 'device', d.id, j.shop_id, j.order_id, j.id, NULL);
-  RETURN jsonb_build_object('result', 'ok');
+  RETURN jsonb_build_object('result', 'ok', 'confirm_ref', confirm_ref);
 END $$;
 
 -- 0002 plus the print gate on "print again".
@@ -646,15 +698,17 @@ BEGIN
     'result', 'ok', 'order_id', o.id, 'short_code', o.short_code, 'shop_name', shop_name, 'status', o.status,
     'approval_expires_at', CASE WHEN o.status = 'submitted' AND NOT waiting_for_payment THEN o.expires_at END,
     'pay_by', CASE WHEN waiting_for_payment THEN o.expires_at END,
+    'payment_claimed', pay.claimed_at IS NOT NULL, 'payment_rail', pay.rail,
     'payment_mode', pay.mode, 'payment_status', pay.status, 'amount_paise', pay.amount_paise,
     'refund_status', refund_status, 'refund_paise', refund_paise,
     'can_cancel', can_cancel, 'jobs', jobs);
 END $$;
 
 -- ---------------------------------------------------------------- what the shop computer sees
--- 0020 plus: a job of an order that takes payment online is not shown at all until that order has been paid
--- (the shop has nothing to do with an unpaid request, and one that was never paid never existed for the shop).
--- Each job also says whether its order was paid online and whether its own price is going back.
+-- 0020 plus: a job of an order that takes payment online is not shown at all until that order has been paid, or
+-- (upi_direct) until the customer has said "I have paid": the shop has nothing to do with an unpaid request, and one
+-- that was never paid never existed for the shop. Each job also says how its order's payment stands ("pending" here
+-- always means "the customer says paid: check before you approve") and whether its own price is going back.
 CREATE OR REPLACE FUNCTION ap.agent_poll(p_device_id uuid, p_credential_hash text, p_agent_version text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE d ap.devices%ROWTYPE; sh ap.shops%ROWTYPE; jobs jsonb; swept boolean := false;
@@ -680,6 +734,7 @@ BEGIN
            (SELECT count(*) FROM ap.jobs oj WHERE oj.order_id = j.order_id) AS order_files,
            (SELECT q.total_paise FROM ap.quotes q WHERE q.id = qi.quote_id) AS order_total_paise,
            (SELECT p.status FROM ap.payments p WHERE p.order_id = j.order_id) AS payment_status,
+           (SELECT p.rail FROM ap.payments p WHERE p.order_id = j.order_id) AS payment_rail,
            (SELECT CASE rf.status WHEN 'succeeded' THEN 'refunded' WHEN 'failed' THEN 'failed' ELSE 'pending' END
               FROM ap.refunds rf WHERE rf.job_id = j.id) AS refund_status,
            pick.sort_group, pick.ord
@@ -693,7 +748,8 @@ BEGIN
                FROM ap.jobs x
               WHERE x.shop_id = d.shop_id AND x.updated_at > now() - interval '24 hours'
                 AND x.status NOT IN ('awaiting_approval', 'approved', 'printing', 'needs_attention')
-                AND NOT EXISTS (SELECT 1 FROM ap.payments up WHERE up.order_id = x.order_id AND up.mode = 'finflow' AND up.paid_at IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM ap.payments up WHERE up.order_id = x.order_id AND up.mode = 'finflow'
+                                 AND up.paid_at IS NULL AND up.claimed_at IS NULL)
               ORDER BY x.updated_at DESC, x.id LIMIT 40)
            ) pick
       JOIN ap.jobs j ON j.id = pick.id
@@ -706,9 +762,10 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------- the shopkeeper's settings
--- 0020 plus: online payments on or off, and the print mode. Online payments can be switched on only after the
--- founder has linked the shop's own payment account. "auto" needs online payments; switching them off puts the
--- mode back to "manual".
+-- 0020 plus: online payments on or off, and the print mode. Online payments can be switched on only once the shop
+-- has a way to be paid: its own UPI ID (the shopkeeper types it on the dashboard, ap.shop_payment_setup) or a verified
+-- payment account. "auto" needs online payments on the verified rail; switching payments off puts the mode back to
+-- "manual".
 CREATE OR REPLACE FUNCTION ap.shop_settings(p_credential_hash text) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE who jsonb; s ap.shops%ROWTYPE; rc ap.rate_cards%ROWTYPE;
 BEGIN
@@ -718,8 +775,31 @@ BEGIN
   SELECT * INTO rc FROM ap.rate_cards WHERE shop_id = s.id AND retired_at IS NULL;
   RETURN jsonb_build_object('result', 'ok', 'shop_code', s.code, 'shop_name', s.name, 'color_enabled', s.color_enabled,
                             'rate_card_version', rc.version, 'rules', rc.rules,
-                            'payments_available', s.finflow_merchant_id IS NOT NULL,
-                            'online_payments', s.online_payments, 'print_mode', s.print_mode);
+                            'payments_available', s.finflow_merchant_id IS NOT NULL AND s.payment_rail IS NOT NULL,
+                            'online_payments', s.online_payments, 'print_mode', s.print_mode,
+                            'payment_rail', s.payment_rail, 'upi_vpa', s.upi_vpa, 'upi_payee_name', s.upi_payee_name,
+                            'auto_available', COALESCE(s.payment_rail = 'verified', false), 'shop_id', s.id);
+END $$;
+
+-- The shopkeeper typed his UPI ID and the payment service accepted it (p_merchant_id is its name for the shop).
+-- Changing the UPI ID later is the same call. Nothing prints by itself on this rail, so the mode goes to "manual".
+CREATE OR REPLACE FUNCTION ap.shop_payment_setup(p_credential_hash text, p_merchant_id text, p_rail text, p_upi_vpa text, p_upi_payee_name text)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE who jsonb; s ap.shops%ROWTYPE;
+BEGIN
+  who := ap.shop_login_resolve(p_credential_hash);
+  IF who->>'result' <> 'ok' THEN RETURN who; END IF;
+  IF p_rail NOT IN ('upi_direct', 'verified') OR length(btrim(COALESCE(p_merchant_id, ''))) NOT BETWEEN 1 AND 100 THEN
+    RETURN jsonb_build_object('result', 'invalid_items');
+  END IF;
+  SELECT * INTO s FROM ap.shops WHERE code = who->>'shop_code' FOR UPDATE;
+  UPDATE ap.shops SET finflow_merchant_id = btrim(p_merchant_id), payment_rail = p_rail,
+         upi_vpa = left(p_upi_vpa, 320), upi_payee_name = left(p_upi_payee_name, 60),
+         print_mode = CASE WHEN p_rail = 'verified' THEN print_mode ELSE 'manual' END
+   WHERE id = s.id;
+  PERFORM ap.log_event('shop.payment_setup', 'shop', (who->>'login_id')::uuid, s.id, NULL, NULL, NULL,
+                       jsonb_build_object('rail', p_rail, 'changed', s.finflow_merchant_id IS NOT NULL));
+  RETURN ap.shop_settings(p_credential_hash);
 END $$;
 
 DROP FUNCTION IF EXISTS ap.shop_settings_update(text, text, boolean, jsonb);
@@ -737,8 +817,8 @@ BEGIN
   new_online := COALESCE(p_online_payments, s.online_payments);
   new_mode := COALESCE(p_print_mode, CASE WHEN new_online THEN s.print_mode ELSE 'manual' END);
   IF length(new_name) > 80 THEN RETURN jsonb_build_object('result', 'invalid_items'); END IF;
-  IF new_mode NOT IN ('manual', 'auto') OR (new_mode = 'auto' AND NOT new_online)
-     OR (new_online AND s.finflow_merchant_id IS NULL) THEN
+  IF new_mode NOT IN ('manual', 'auto') OR (new_mode = 'auto' AND (NOT new_online OR s.payment_rail IS DISTINCT FROM 'verified'))
+     OR (new_online AND (s.finflow_merchant_id IS NULL OR s.payment_rail IS NULL)) THEN
     RETURN jsonb_build_object('result', 'invalid_items');
   END IF;
   IF new_name <> s.name OR new_color <> s.color_enabled OR new_online <> s.online_payments OR new_mode <> s.print_mode THEN

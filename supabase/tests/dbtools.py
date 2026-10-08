@@ -125,13 +125,14 @@ class Shop:
 
 
 class PaidShop(Shop):
-    """A shop that takes payment online (migration 0023). mode is 'manual' or 'auto'."""
+    """A shop that takes payment online (migration 0023). mode is 'manual' or 'auto'; rail is 'verified' (a payment
+    service confirms the money) or 'upi_direct' (the shopkeeper does, by approving)."""
     MERCHANT = "m_test_shop"
 
-    def __init__(self, db: Db, mode="manual"):
+    def __init__(self, db: Db, mode="manual", rail="verified"):
         super().__init__(db)
-        db.run("UPDATE ap.shops SET finflow_merchant_id=%s, online_payments=true, print_mode=%s WHERE id=%s",
-               (self.MERCHANT, mode, self.id))
+        db.run("UPDATE ap.shops SET finflow_merchant_id=%s, payment_rail=%s, online_payments=true, print_mode=%s WHERE id=%s",
+               (self.MERCHANT, rail, mode, self.id))
 
     def start_payment(self, order):
         """The customer pressed Pay and the payment service gave a reference. Returns that reference."""

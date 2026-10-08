@@ -517,6 +517,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/shop/payments/upi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Shop Set Upi
+         * @description The shopkeeper types the shop's UPI ID (or changes it). That is the whole set-up for being paid by UPI.
+         */
+        post: operations["shopSetUpi"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/shop/settings": {
         parameters: {
             query?: never;
@@ -834,7 +854,9 @@ export interface components {
             page_count: number;
             /** Page Range */
             page_range: string | null;
-            /** @description paid: the order was paid online, collect nothing. not_required: collect at the counter */
+            /** @description upi_direct: 'pending' means the customer says they paid, check your UPI app before approving; money owed back is returned by hand */
+            payment_rail?: components["schemas"]["PaymentRail"] | null;
+            /** @description paid: the order was paid online, collect nothing. not_required: collect at the counter. pending: the customer says they paid by UPI, not confirmed yet */
             payment_status?: components["schemas"]["PaymentStatus"] | null;
             /** @description Set when this file's price is going back to the customer */
             refund_status?: components["schemas"]["RefundStatus"] | null;
@@ -896,7 +918,14 @@ export interface components {
              * @description Set while an online payment is awaited: pay before this time
              */
             pay_by?: string | null;
+            /**
+             * Payment Claimed
+             * @description The customer said they paid by UPI; the shop is checking. Not proof of payment
+             * @default false
+             */
+            payment_claimed: boolean;
             payment_mode: components["schemas"]["PaymentMode"] | null;
+            payment_rail?: components["schemas"]["PaymentRail"] | null;
             payment_status: components["schemas"]["PaymentStatus"] | null;
             /**
              * Refund Paise
@@ -999,6 +1028,13 @@ export interface components {
          * @enum {string}
          */
         PaymentMode: "pay_at_counter" | "finflow";
+        /**
+         * PaymentRail
+         * @description How the money reaches the shop. upi_direct: to the shop's own UPI ID, and the shopkeeper confirms it by
+         *     approving. verified: a payment service confirms it by itself.
+         * @enum {string}
+         */
+        PaymentRail: "upi_direct" | "verified";
         /**
          * PaymentRefreshResponse
          * @description The server asked the payment service itself. Only that answer, never the browser, marks an order paid.
@@ -1247,6 +1283,12 @@ export interface components {
          * @description What the shopkeeper can change from the dashboard.
          */
         ShopSettings: {
+            /**
+             * Auto Available
+             * @description Printing by itself needs a payment that is confirmed without a person; not possible with a UPI ID alone
+             * @default false
+             */
+            auto_available: boolean;
             bw?: components["schemas"]["RateTable"] | null;
             color?: components["schemas"]["RateTable"] | null;
             /** Color Enabled */
@@ -1256,12 +1298,19 @@ export interface components {
              * @default false
              */
             online_payments: boolean;
+            payment_rail?: components["schemas"]["PaymentRail"] | null;
             /**
              * Payments Available
-             * @description True once the shop's own payment account is linked; only then can online payments be switched on
+             * @description True once the shop has a way to be paid (its UPI ID, or a verified account); only then can online payments be switched on
              * @default false
              */
             payments_available: boolean;
+            /**
+             * Payments Can Be Set Up
+             * @description False while this server has no payment service: the UPI form is then not offered
+             * @default false
+             */
+            payments_can_be_set_up: boolean;
             /** @default manual */
             print_mode: components["schemas"]["PrintMode"];
             /**
@@ -1273,6 +1322,16 @@ export interface components {
             shop_code: string;
             /** Shop Name */
             shop_name: string;
+            /**
+             * Upi Id
+             * @description The UPI ID customers pay to
+             */
+            upi_id?: string | null;
+            /**
+             * Upi Payee Name
+             * @description The name customers should see in their UPI app
+             */
+            upi_payee_name?: string | null;
         };
         /**
          * ShopSettingsUpdate
@@ -1298,6 +1357,22 @@ export interface components {
             shop_code: string;
             /** Shop Name */
             shop_name: string;
+        };
+        /**
+         * ShopUpiSetup
+         * @description The shopkeeper's own UPI ID, the one printed on the shop's UPI scanner.
+         */
+        ShopUpiSetup: {
+            /**
+             * Payee Name
+             * @description The name the customer will see in their UPI app
+             */
+            payee_name: string;
+            /**
+             * Upi Id
+             * @description Looks like name@bank
+             */
+            upi_id: string;
         };
         /** Slab */
         Slab: {
@@ -4871,6 +4946,140 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ShopPairLookup"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Upgrade Required */
+            426: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    shopSetUpi: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-shop-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShopUpiSetup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShopSettings"];
                 };
             };
             /** @description Bad Request */

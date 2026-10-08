@@ -43,6 +43,12 @@ class RefundStatus(str, Enum):
     pending = "pending"; refunded = "refunded"; failed = "failed"
 
 
+class PaymentRail(str, Enum):
+    """How the money reaches the shop. upi_direct: to the shop's own UPI ID, and the shopkeeper confirms it by
+    approving. verified: a payment service confirms it by itself."""
+    upi_direct = "upi_direct"; verified = "verified"
+
+
 class PrintMode(str, Enum):
     """manual: the shopkeeper approves every request. auto: a request that is paid online prints by itself."""
     manual = "manual"; auto = "auto"
@@ -195,6 +201,8 @@ class OrderView(Strict):
     pay_by: Optional[datetime] = Field(default=None, description="Set while an online payment is awaited: pay before this time")
     refund_status: Optional[RefundStatus] = Field(default=None, description="All refunds of this order taken together")
     refund_paise: int = Field(default=0, description="How much of the payment is going back or has gone back")
+    payment_claimed: bool = Field(default=False, description="The customer said they paid by UPI; the shop is checking. Not proof of payment")
+    payment_rail: Optional[PaymentRail] = None
 
 
 class PayResponse(Strict):
@@ -278,9 +286,20 @@ class ShopSettings(Strict):
     rate_card_version: Optional[int] = Field(default=None, description="Null when the shop has no price list yet")
     bw: Optional[RateTable] = None
     color: Optional[RateTable] = None
-    payments_available: bool = Field(default=False, description="True once the shop's own payment account is linked; only then can online payments be switched on")
+    payments_available: bool = Field(default=False, description="True once the shop has a way to be paid (its UPI ID, or a verified account); only then can online payments be switched on")
     online_payments: bool = False
     print_mode: PrintMode = PrintMode.manual
+    payment_rail: Optional[PaymentRail] = None
+    upi_id: Optional[str] = Field(default=None, description="The UPI ID customers pay to")
+    upi_payee_name: Optional[str] = Field(default=None, description="The name customers should see in their UPI app")
+    auto_available: bool = Field(default=False, description="Printing by itself needs a payment that is confirmed without a person; not possible with a UPI ID alone")
+    payments_can_be_set_up: bool = Field(default=False, description="False while this server has no payment service: the UPI form is then not offered")
+
+
+class ShopUpiSetup(Strict):
+    """The shopkeeper's own UPI ID, the one printed on the shop's UPI scanner."""
+    upi_id: str = Field(min_length=5, max_length=320, description="Looks like name@bank")
+    payee_name: str = Field(min_length=1, max_length=60, description="The name the customer will see in their UPI app")
 
 
 class ShopSettingsUpdate(Strict):
@@ -344,8 +363,9 @@ class JobSummary(Strict):
     attempt_count: int = Field(description="How many print attempts this job has had; more than 1 means a human retried it")
     order_files: int = Field(default=1, description="How many files the customer sent in this order")
     order_total_paise: Optional[int] = Field(default=None, description="What to collect for the whole order")
-    payment_status: Optional[PaymentStatus] = Field(default=None, description="paid: the order was paid online, collect nothing. not_required: collect at the counter")
+    payment_status: Optional[PaymentStatus] = Field(default=None, description="paid: the order was paid online, collect nothing. not_required: collect at the counter. pending: the customer says they paid by UPI, not confirmed yet")
     refund_status: Optional[RefundStatus] = Field(default=None, description="Set when this file's price is going back to the customer")
+    payment_rail: Optional[PaymentRail] = Field(default=None, description="upi_direct: 'pending' means the customer says they paid, check your UPI app before approving; money owed back is returned by hand")
 
 
 class JobListResponse(Strict):

@@ -88,7 +88,7 @@ def test_an_unpaid_order_waits_is_hidden_from_the_shop_and_cannot_print(paid_sho
     assert db.one("SELECT mode::text, status::text, merchant_id FROM ap.payments WHERE order_id=%s", (order["order_id"],)) == \
         ("finflow", "pending", s.MERCHANT)
     minutes = db.one("SELECT extract(epoch FROM expires_at - now()) / 60 FROM ap.orders WHERE id=%s", (order["order_id"],))
-    assert 14 < minutes <= 15
+    assert 19 < minutes <= 20
     assert poll(db, device) == {}
     assert db.call("approve_job", order["job_ids"][0], device)["result"] == "not_actionable"
     assert db.call("claim_next_job", device, 300)["result"] == "no_job"
@@ -372,10 +372,94 @@ def test_the_shopkeeper_can_switch_payments_on_only_with_a_linked_account(shop, 
     assert (before["payments_available"], before["online_payments"], before["print_mode"]) == (False, False, "manual")
     assert db.call("shop_settings_update", key, None, None, None, True, None)["result"] == "invalid_items"
     assert db.call("shop_settings_update", key, None, None, None)["result"] == "ok"          # the older four-argument call
-    db.run("UPDATE ap.shops SET finflow_merchant_id='m_linked' WHERE id=%s", (shop.id,))
+    db.run("UPDATE ap.shops SET finflow_merchant_id='m_linked', payment_rail='verified' WHERE id=%s", (shop.id,))
     assert db.call("shop_settings_update", key, None, None, None, None, "auto")["result"] == "invalid_items"   # auto needs payments
     on = db.call("shop_settings_update", key, None, None, None, True, "auto")
-    assert (on["payments_available"], on["online_payments"], on["print_mode"]) == (True, True, "auto")
+    assert (on["payments_available"], on["online_payments"], on["print_mode"], on["auto_available"]) == (True, True, "auto", True)
     off = db.call("shop_settings_update", key, None, None, None, False, None)
     assert (off["online_payments"], off["print_mode"]) == (False, "manual")                  # off puts the mode back
     assert db.call("shop_settings_update", key, None, None, None, None, "bogus")["result"] == "invalid_items"
+
+
+# ---------------------------------------------------------------- upi_direct: the shopkeeper's approval is the confirmation
+def claim_paid(db, shop, order):
+    ref = shop.start_payment(order)
+    res = db.call("payment_claimed", "evt_" + uuid.uuid4().hex, ref)
+    assert res["result"] == "ok" and res["applied"] is True, res
+    return ref
+
+
+def test_the_shopkeeper_sets_up_upi_himself_and_auto_is_not_offered(shop, db):
+    key = sha(uuid.uuid4().hex)
+    db.call("shop_login_create", shop.code, "link", key, "owner")
+    assert db.call("shop_payment_setup", key, "m_x", "bogus", "a@upi", "A")["result"] == "invalid_items"
+    done = db.call("shop_payment_setup", key, "m_upi_1", "upi_direct", "shop@okbank", "Demo Shop")
+    assert (done["payments_available"], done["payment_rail"], done["upi_vpa"], done["upi_payee_name"], done["auto_available"]) == \
+        (True, "upi_direct", "shop@okbank", "Demo Shop", False)
+    assert done["online_payments"] is False                                   # set up is not switched on
+    assert db.call("shop_settings_update", key, None, None, None, True, "auto")["result"] == "invalid_items"
+    assert db.call("shop_settings_update", key, None, None, None, True, None)["online_payments"] is True
+    again = db.call("shop_payment_setup", key, "m_upi_1", "upi_direct", "new@okbank", "Demo Shop")      # a changed UPI ID
+    assert again["upi_vpa"] == "new@okbank" and again["online_payments"] is True
+
+
+def test_i_have_paid_shows_the_request_to_the_shop_but_nothing_can_print_on_it(upi_shop, db):
+    device = upi_shop.device()
+    order = upi_shop.submitted_order(pages=(1, 2))
+    assert db.one("SELECT rail FROM ap.payments WHERE order_id=%s", (order["order_id"],)) == "upi_direct"
+    assert poll(db, device) == {}
+    ref = claim_paid(db, upi_shop, order)
+    assert [status(db, j) for j in order["job_ids"]] == ["awaiting_approval"] * 2
+    assert pay_status(db, order) == "pending"                                 # the customer's word is not proof
+    seen = poll(db, device)
+    assert len(seen) == 2 and all(j["payment_status"] == "pending" for j in seen.values())
+    v = view(db, order)
+    assert v["payment_claimed"] is True and v["payment_rail"] == "upi_direct" and v["pay_by"] is None and v["approval_expires_at"]
+    db.run("UPDATE ap.jobs SET status='approved', approved_at=now() WHERE id=%s", (order["job_ids"][0],))   # forced past the shopkeeper
+    assert db.call("claim_next_job", device, 300)["result"] == "no_job"
+    assert db.call("payment_claimed", "evt_again", ref)["applied"] is False   # pressed again: nothing
+
+
+def test_the_shopkeepers_approval_confirms_the_payment_and_then_it_prints(upi_shop, db):
+    device = upi_shop.device()
+    order = upi_shop.submitted_order(pages=(1, 2)); a, b = order["job_ids"]
+    ref = claim_paid(db, upi_shop, order)
+    res = db.call("approve_job", a, device)
+    assert res["result"] == "ok" and res["confirm_ref"] == ref
+    assert pay_status(db, order) == "paid"
+    assert db.one("SELECT count(*) FROM ap.events WHERE order_id=%s AND type='payment.confirmed_by_shop'", (order["order_id"],)) == 1
+    print_it(db, device)
+    assert status(db, a) == "completed"
+    assert db.call("approve_job", b, device)["confirm_ref"] is None           # already confirmed with the first file
+    # the payment service repeats what we told it: nothing changes
+    assert upi_shop.capture(order, ref).get("idempotent") is True
+    # one file rejected after the money was confirmed: its price is owed back
+    c_order = upi_shop.submitted_order(pages=(1, 2)); c, d2 = c_order["job_ids"]
+    claim_paid(db, upi_shop, c_order)
+    db.call("approve_job", c, device); db.call("reject_job", d2, device)
+    assert refunds(db, c_order) == [(uuid.UUID(d2), price(db, d2), "rejected", "requested")]
+
+
+def test_a_claim_the_shopkeeper_rejects_ends_unpaid_with_nothing_owed(upi_shop, db):
+    device = upi_shop.device()
+    order = upi_shop.submitted_order()
+    claim_paid(db, upi_shop, order)
+    assert db.call("reject_job", order["job_ids"][0], device)["result"] == "ok"
+    assert pay_status(db, order) == "failed" and refunds(db, order) == []
+    assert db.one("SELECT status FROM ap.orders WHERE id=%s", (order["order_id"],)) == "closed"
+    v = view(db, order)
+    assert v["payment_claimed"] is True and v["refund_status"] is None
+
+
+def test_a_claim_nobody_answers_in_the_hour_expires_unpaid(upi_shop, db):
+    order = upi_shop.submitted_order()
+    claim_paid(db, upi_shop, order)
+    past(db, order); db.call("sweep")
+    assert status(db, order["job_ids"][0]) == "expired" and pay_status(db, order) == "failed" and refunds(db, order) == []
+
+
+def test_a_claim_on_the_verified_rail_is_ignored(paid_shop, db):
+    s = paid_shop(); order = s.submitted_order(); ref = s.start_payment(order)
+    assert db.call("payment_claimed", "evt_" + uuid.uuid4().hex, ref)["applied"] is False
+    assert status(db, order["job_ids"][0]) == "awaiting_payment"
+    assert db.call("payment_claimed", "evt_" + uuid.uuid4().hex, "pi_unknown")["result"] == "try_again"
