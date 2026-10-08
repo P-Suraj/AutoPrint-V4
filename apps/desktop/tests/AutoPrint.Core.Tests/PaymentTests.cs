@@ -166,6 +166,161 @@ public class PaymentWordsTests
     }
 }
 
+/// <summary>UPI straight to the shop's own UPI ID: nobody but the shopkeeper sees that money, so "the customer says
+/// they paid" is never shown as paid, his approval is the confirmation, and money owed back is returned by hand.</summary>
+public class UpiDirectTests
+{
+    private const string Head = """{"shop_code":"TST001","shop_name":"Shop","contract_version":1,"jobs":[""";
+    private static string Job(string more) =>
+        $$"""{"job_id":"{{Guid.NewGuid()}}","order_short_code":"A91F","document_name":"cv.pdf","page_count":3,"copies":2,"color":false,"duplex":true,"page_range":null,"amount_paise":720,"status":"awaiting_approval","created_at":"2026-10-05T12:00:00+00:00","approval_expires_at":null,"attempt_count":0{{more}}}""";
+    private static JobSummary One(string more) => Assert.Single(JsonSerializer.Deserialize<JobListResponse>(Head + Job(more) + "]}", Wire.Json)!.Jobs);
+
+    private static JobSummary Upi(PaymentStatus payment, JobStatus status = JobStatus.AwaitingApproval, int paise = 1400, RefundStatus? refund = null) =>
+        FakeShopApi.Job(status, code: "H7PX") with { AmountPaise = paise, PaymentRail = PaymentRail.UpiDirect, PaymentStatus = payment, RefundStatus = refund };
+    private static JobSummary Verified(PaymentStatus payment, JobStatus status = JobStatus.AwaitingApproval, int paise = 1400, RefundStatus? refund = null) =>
+        Upi(payment, status, paise, refund) with { PaymentRail = PaymentRail.Verified };
+
+    [Fact]
+    public void The_rail_is_read_when_absent_null_and_for_each_value_of_the_contract()
+    {
+        Assert.Null(One("").PaymentRail);
+        Assert.Null(One(""","payment_rail":null""").PaymentRail);
+        Assert.Equal(PaymentRail.UpiDirect, One(""","payment_status":"pending","payment_rail":"upi_direct" """).PaymentRail);
+        Assert.Equal(PaymentRail.Verified, One(""","payment_status":"paid","payment_rail":"verified" """).PaymentRail);
+    }
+
+    [Fact]
+    public void A_rail_this_version_does_not_know_reads_as_not_said_and_the_rest_of_the_poll_is_kept()
+    {
+        var jobs = JsonSerializer.Deserialize<JobListResponse>(Head + Job(""","payment_status":"paid","payment_rail":"something_new" """) + "," + Job(""","payment_rail":42""") + "," + Job(""","payment_rail":"upi_direct" """) + "]}", Wire.Json)!.Jobs;
+        Assert.Equal([null, null, PaymentRail.UpiDirect], jobs.Select(j => j.PaymentRail));
+        Assert.Equal("PAID ONLINE", JobText.PayLabel(jobs[0]));          // shown as the same status was shown before rails existed
+        Assert.Equal(720, jobs[1].AmountPaise);
+    }
+
+    [Fact]
+    public void The_rail_goes_back_on_the_wire_under_its_contract_name()
+    {
+        var json = JsonSerializer.Serialize(Upi(PaymentStatus.Pending), Wire.Json);
+        Assert.Contains("\"payment_rail\":\"upi_direct\"", json);
+        Assert.Equal(PaymentRail.UpiDirect, JsonSerializer.Deserialize<JobSummary>(json, Wire.Json)!.PaymentRail);
+        Assert.Contains("\"payment_rail\":null", JsonSerializer.Serialize(FakeShopApi.Job(JobStatus.Approved), Wire.Json));
+    }
+
+    [Fact]
+    public void Customer_says_paid_is_its_own_case_and_never_reads_as_paid()
+    {
+        var says = Upi(PaymentStatus.Pending, paise: 1600);
+        Assert.True(JobText.SaysPaid(says));
+        Assert.False(JobText.IsPaid(says));
+        Assert.Equal("CUSTOMER SAYS PAID", JobText.PayLabel(says));
+        Assert.Null(JobText.PaidNote(says));                               // no "Nothing to collect": that is for money that is known to be there
+        Assert.Equal("Check ₹16 arrived in your UPI app (note: AutoPrint H7PX) before you approve.", JobText.UpiCheck(says));
+        Assert.Equal(("Money received, approve", "Not received, reject"), (JobText.ApproveLabel(says), JobText.RejectLabel(says)));
+        Assert.Equal(("Received, approve", "Not received"), (JobText.ApproveLabel(says, shortForm: true), JobText.RejectLabel(says, shortForm: true)));        // one file in an order card's list
+        Assert.Equal(("Money received, approve all", "Money received, approve the other 2", "Not received, reject all"), (JobText.ApproveAllLabel(says, 3, 3), JobText.ApproveAllLabel(says, 2, 3), JobText.RejectAllLabel(says)));
+        // rejecting says the money did not arrive: nothing to give back, so no second question
+        Assert.Null(JobText.RefundWarning(says));
+        Assert.Null(JobText.RefundWarning([says, says]));
+    }
+
+    [Fact]
+    public void The_amount_to_look_for_is_the_whole_order_because_the_customer_pays_once()
+    {
+        var file = Upi(PaymentStatus.Pending, paise: 1000) with { OrderFiles = 3, OrderTotalPaise = 7450 };
+        Assert.Equal("Check ₹74.50 arrived in your UPI app (note: AutoPrint H7PX) before you approve.", JobText.UpiCheck(file));
+    }
+
+    [Fact]
+    public void Only_a_waiting_pending_request_on_the_upi_rail_says_paid()
+    {
+        foreach (var status in Enum.GetValues<PaymentStatus>())
+            Assert.Equal(status == PaymentStatus.Pending, JobText.SaysPaid(Upi(status)));
+        foreach (var status in Enum.GetValues<JobStatus>())
+            Assert.Equal(status == JobStatus.AwaitingApproval, JobText.SaysPaid(Upi(PaymentStatus.Pending, status)));
+        foreach (var other in new[] { Verified(PaymentStatus.Pending), Upi(PaymentStatus.Pending) with { PaymentRail = null } })
+        {
+            Assert.False(JobText.SaysPaid(other));
+            Assert.Null(JobText.UpiCheck(other));
+            Assert.Equal("Reject", JobText.RejectLabel(other, shortForm: true));
+            Assert.Equal(("TO COLLECT", "Approve and print", "Approve", "Reject", "Approve and print all", "Approve and print the other 2", "Reject all"),
+                (JobText.PayLabel(other), JobText.ApproveLabel(other), JobText.ApproveLabel(other, shortForm: true), JobText.RejectLabel(other), JobText.ApproveAllLabel(other, 3, 3), JobText.ApproveAllLabel(other, 2, 3), JobText.RejectAllLabel(other)));
+        }
+    }
+
+    [Fact]
+    public void Paid_on_the_upi_rail_says_so_and_nothing_is_collected()
+    {
+        var paid = Upi(PaymentStatus.Paid);
+        Assert.Equal(("PAID BY UPI", "Nothing to collect", "Paid by UPI"), (JobText.PayLabel(paid), JobText.PaidNote(paid), JobText.PaidShort(paid)));
+        Assert.Equal(("Approve and print", "Reject"), (JobText.ApproveLabel(paid), JobText.RejectLabel(paid)));
+        var verified = Verified(PaymentStatus.Paid);
+        Assert.Equal(("PAID ONLINE", "Nothing to collect", "Paid online"), (JobText.PayLabel(verified), JobText.PaidNote(verified), JobText.PaidShort(verified)));
+    }
+
+    [Fact]
+    public void Rejecting_a_paid_file_says_who_gives_the_money_back()
+    {
+        Assert.Equal(("You will need to return ₹14 to the customer yourself.", "Yes, reject"), (JobText.RefundWarning(Upi(PaymentStatus.Paid)), JobText.RejectYes(Upi(PaymentStatus.Paid))));
+        Assert.Equal("You will need to return ₹64 to the customer yourself.", JobText.RefundWarning([Upi(PaymentStatus.Paid), Upi(PaymentStatus.Paid, paise: 5000)]));
+        Assert.Equal(("This will refund ₹14 to the customer.", "Yes, reject and refund"), (JobText.RefundWarning(Verified(PaymentStatus.Paid)), JobText.RejectYes(Verified(PaymentStatus.Paid))));
+    }
+
+    [Fact]
+    public void Money_he_owes_back_is_said_with_that_files_amount_and_other_refund_states_do_not_break()
+    {
+        var owed = Upi(PaymentStatus.Paid, JobStatus.Rejected, 2750, RefundStatus.Failed);
+        Assert.True(JobText.OwesMoney(owed));
+        Assert.Equal("Return ₹27.50 to the customer", JobText.RefundNote(owed));
+        Assert.Equal(("Refund in progress", "Refunded"), (JobText.RefundNote(owed with { RefundStatus = RefundStatus.Pending }), JobText.RefundNote(owed with { RefundStatus = RefundStatus.Refunded })));
+        Assert.False(JobText.OwesMoney(owed with { RefundStatus = RefundStatus.Pending }));
+        Assert.Null(JobText.RefundNote(owed with { RefundStatus = null }));
+        // on the verified rail a failed refund is still a failed refund
+        var verified = Verified(PaymentStatus.Paid, JobStatus.Rejected, 2750, RefundStatus.Failed);
+        Assert.False(JobText.OwesMoney(verified));
+        Assert.Equal("Refund failed. Settle with the customer at the counter.", JobText.RefundNote(verified));
+    }
+
+    [Fact]
+    public void A_paid_upi_job_that_did_not_go_through_is_printed_again_or_the_money_is_returned()
+    {
+        var failed = Upi(PaymentStatus.Paid, JobStatus.Failed, 3000);
+        Assert.True(JobText.CanPrintAgainBeforeRefund(failed));
+        Assert.Equal("Print again, or return ₹30 to the customer.", JobText.PrintAgainNote(failed));
+        Assert.Equal(JobText.HeldForAnHour, JobText.PrintAgainNote(Verified(PaymentStatus.Paid, JobStatus.Failed, 3000)));
+        Assert.False(JobText.CanPrintAgainBeforeRefund(failed with { RefundStatus = RefundStatus.Failed }));
+
+        var attention = Upi(PaymentStatus.Paid, JobStatus.NeedsAttention);
+        Assert.EndsWith("You return the money to the customer.", JobText.DidNotPrintCaption(attention));
+        Assert.DoesNotContain("refunded", JobText.DidNotPrintCaption(attention));
+        Assert.EndsWith("It is already paid.", JobText.PrintedCaption(attention));
+        Assert.EndsWith("The payment is refunded to the customer.", JobText.DidNotPrintCaption(Verified(PaymentStatus.Paid, JobStatus.NeedsAttention)));
+    }
+
+    [Fact]
+    public void A_customer_says_paid_request_chimes_and_is_reminded_like_any_waiting_request()
+    {
+        var now = new DateTimeOffset(2026, 10, 8, 10, 0, 0, TimeSpan.Zero);
+        var policy = new AlertPolicy(TimeSpan.FromMinutes(2));
+        Assert.Equal(AlertKind.None, policy.Next([], now).Kind);
+        var says = Upi(PaymentStatus.Pending) with { CreatedAt = now, ApprovalExpiresAt = now.AddMinutes(60) };
+        var alert = policy.Next([says], now.AddSeconds(10));
+        Assert.Equal((AlertKind.New, 1), (alert.Kind, alert.Count));
+        Assert.Equal(AlertKind.None, policy.Next([says], now.AddMinutes(1)).Kind);
+        Assert.Equal(AlertKind.Reminder, policy.Next([says], now.AddMinutes(2).AddSeconds(11)).Kind);
+        Assert.Equal(AlertKind.None, policy.Next([says with { Status = JobStatus.Approved, PaymentStatus = PaymentStatus.Paid }], now.AddMinutes(10)).Kind);
+    }
+
+    [Fact]
+    public void No_upi_wording_shouts_or_uses_a_long_dash()
+    {
+        var says = Upi(PaymentStatus.Pending); var paid = Upi(PaymentStatus.Paid, JobStatus.NeedsAttention); var owed = Upi(PaymentStatus.Paid, JobStatus.Rejected, 1400, RefundStatus.Failed);
+        string?[] all = [JobText.PayLabel(says), JobText.UpiCheck(says), JobText.ApproveLabel(says), JobText.RejectLabel(says), JobText.ApproveLabel(says, shortForm: true), JobText.RejectLabel(says, shortForm: true), JobText.ApproveAllLabel(says, 3, 3), JobText.ApproveAllLabel(says, 2, 3),
+            JobText.RejectAllLabel(says), JobText.PayLabel(paid), JobText.PaidShort(paid), JobText.RefundWarning(paid), JobText.RejectYes(paid), JobText.RefundNote(owed), JobText.PrintAgainNote(paid), JobText.DidNotPrintCaption(paid)];
+        Assert.All(all, t => { Assert.False(string.IsNullOrWhiteSpace(t)); Assert.DoesNotContain("!", t); Assert.DoesNotContain("—", t); Assert.DoesNotContain("–", t); });
+    }
+}
+
 /// <summary>Auto mode: a paid request arrives already approved. Nothing is waiting for the shopkeeper, so nothing chimes;
 /// if nobody prints it and it comes back for approval, it is a waiting request like any other.</summary>
 public class PaymentAlertTests

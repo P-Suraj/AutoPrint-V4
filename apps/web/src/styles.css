@@ -208,7 +208,7 @@ main.with-bar { padding-bottom: 0; }
 .pay { font-size: 1.05rem; } .pay strong { font-size: 1.3rem; }
 /* online payment: the one thing to do sits right under the order code, above the files */
 .paybox { justify-items: center; text-align: center; }
-.paybox .waiting { font-weight: 600; }
+.paybox .waiting, .order-foot .owed { font-weight: 600; }
 .paid { display: inline-flex; align-items: center; gap: 8px; color: var(--ok-ink); font-weight: 600; font-size: .95rem; }
 .paid .tick { width: 20px; height: 20px; }
 .job .refund { color: var(--muted); font-size: .85rem; font-weight: 600; }

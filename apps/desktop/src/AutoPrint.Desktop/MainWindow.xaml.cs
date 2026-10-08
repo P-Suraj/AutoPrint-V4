@@ -436,7 +436,7 @@ public partial class MainWindow : Window
                 {
                     if (!bundled.Add(j.OrderShortCode)) continue;
                     bool shown = _openOrders.Contains(j.OrderShortCode);
-                    var all = $"{shown}|{Offline}|{_confirmReject == "o:" + j.OrderShortCode}|" + string.Join(";", files.Select(f => $"{f.JobId:N}|{_busy.ContainsKey(f.JobId)}|{Block(f, s)}|{Caution(f)}|{f.DocumentName}|{f.AmountPaise}|{f.ApprovalExpiresAt}|{f.OrderFiles}|{f.OrderTotalPaise}|{f.PaymentStatus}|{_confirmReject == f.JobId.ToString()}"));
+                    var all = $"{shown}|{Offline}|{_confirmReject == "o:" + j.OrderShortCode}|" + string.Join(";", files.Select(f => $"{f.JobId:N}|{_busy.ContainsKey(f.JobId)}|{Block(f, s)}|{Caution(f)}|{f.DocumentName}|{f.AmountPaise}|{f.ApprovalExpiresAt}|{f.OrderFiles}|{f.OrderTotalPaise}|{f.PaymentStatus}|{f.PaymentRail}|{_confirmReject == f.JobId.ToString()}"));
                     wanted.Add(new("o:" + j.OrderShortCode, all, () => OrderCard(files, s, shown)));
                     continue;
                 }
@@ -445,7 +445,7 @@ public partial class MainWindow : Window
                 var stage = s.Current is { } c && c.JobId == j.JobId ? c.Stage : Stage.Idle;
                 string? caution = j.Status == JobStatus.AwaitingApproval ? Caution(j) : null;
                 var why = _runs.GetValueOrDefault(j.JobId);
-                var sig = $"{j.Status}|{busy}|{_confirmRetry == j.JobId}|{block}|{Offline}|{stage}|{j.DocumentName}|{j.AmountPaise}|{j.AttemptCount}|{j.ApprovalExpiresAt}|{caution}|{why?.Reason}|{why?.Detail}|{(_queueLook.TryGetValue(j.JobId, out var look) ? look : null)}|{_leftByItself.Contains(j.JobId)}|{(_confirmRetry == j.JobId ? _retryStep : null)}|{j.OrderFiles}|{j.OrderTotalPaise}|{j.PaymentStatus}|{_confirmReject == j.JobId.ToString()}";
+                var sig = $"{j.Status}|{busy}|{_confirmRetry == j.JobId}|{block}|{Offline}|{stage}|{j.DocumentName}|{j.AmountPaise}|{j.AttemptCount}|{j.ApprovalExpiresAt}|{caution}|{why?.Reason}|{why?.Detail}|{(_queueLook.TryGetValue(j.JobId, out var look) ? look : null)}|{_leftByItself.Contains(j.JobId)}|{(_confirmRetry == j.JobId ? _retryStep : null)}|{j.OrderFiles}|{j.OrderTotalPaise}|{j.PaymentStatus}|{j.PaymentRail}|{_confirmReject == j.JobId.ToString()}";
                 wanted.Add(new(j.JobId.ToString(), sig, () => JobCard(j, busy, block, stage, caution)));
             }
         }
@@ -595,13 +595,15 @@ public partial class MainWindow : Window
                 bool can = !busy && !Offline;
                 if (_confirmReject == j.JobId.ToString() && JobText.RefundWarning(j) is { } refund)
                 {
-                    body.Children.Add(RejectConfirm(refund, can, () => _ = Answer(j.JobId, () => _api!.RejectAsync(j.JobId, null, _cts.Token))));
+                    body.Children.Add(RejectConfirm(refund, JobText.RejectYes(j), can, () => _ = Answer(j.JobId, () => _api!.RejectAsync(j.JobId, null, _cts.Token))));
                     break;
                 }
+                // the customer says they paid by UPI: nothing confirms it, so the card says what to look for first
+                if (JobText.UpiCheck(j) is { } check) { border = "WarnLine"; body.Children.Add(CheckFirst(check)); }
                 buttons.Children.Add(RejectButton(j, can));
                 var preview = Ui.B("Preview"); preview.Margin = new Thickness(8, 0, 8, 0); preview.IsEnabled = can; preview.Click += (_, _) => OpenPreview(j, block);
                 buttons.Children.Add(preview);
-                buttons.Children.Add(AnswerButton("Approve and print", "Primary", can && block is null, j, guard: true, () => _api!.ApproveAsync(j.JobId, _cts.Token)));
+                buttons.Children.Add(AnswerButton(JobText.ApproveLabel(j), "Primary", can && block is null, j, guard: true, () => _api!.ApproveAsync(j.JobId, _cts.Token)));
                 // why a button is switched off is said in words, on its own line, right above the buttons
                 if ((busy ? "Sending your answer…" : Offline ? "No internet. You can answer when it is back." : block ?? caution) is { } why)
                 {
@@ -671,6 +673,8 @@ public partial class MainWindow : Window
         }
         Grid.SetColumn(pay, 2); grid.Children.Add(pay);
         body.Children.Add(grid);
+        string line = "Line";
+        if (JobText.UpiCheck(first) is { } check) { line = "WarnLine"; body.Children.Add(CheckFirst(check)); }
 
         Action<DateTimeOffset> live = now =>
         {
@@ -705,22 +709,22 @@ public partial class MainWindow : Window
         void RejectFree() { foreach (var f in free) _ = Answer(f.JobId, () => _api!.RejectAsync(f.JobId, null, _cts.Token)); }
         if (_confirmReject == all && refund is not null)
         {
-            body.Children.Add(RejectConfirm(refund, can, RejectFree));
-            return (new Border { Style = Ui.Res<Style>("CardBox"), BorderBrush = Ui.Brush("Line"), Child = body }, live);
+            body.Children.Add(RejectConfirm(refund, JobText.RejectYes(free), can, RejectFree));
+            return (new Border { Style = Ui.Res<Style>("CardBox"), BorderBrush = Ui.Brush(line), Child = body }, live);
         }
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
-        var rejectAll = Ui.B("Reject all", "Danger"); rejectAll.IsEnabled = can;
+        var rejectAll = Ui.B(JobText.RejectAllLabel(first), "Danger"); rejectAll.IsEnabled = can;
         rejectAll.Click += (_, _) => { if (refund is not null) AskReject(all); else if (!Shifted()) RejectFree(); };
         buttons.Children.Add(rejectAll);
         var view = Ui.B(shown ? "Hide files" : "View files"); view.Margin = new Thickness(8, 0, 8, 0);
         view.Click += (_, _) => { if (!_openOrders.Remove(first.OrderShortCode)) _openOrders.Add(first.OrderShortCode); Render(); };
         buttons.Children.Add(view);
-        var approveAll = Ui.B(free.Count == files.Count ? "Approve and print all" : $"Approve and print the other {free.Count}", "Primary"); approveAll.IsEnabled = can && block is null;
+        var approveAll = Ui.B(JobText.ApproveAllLabel(first, free.Count, files.Count), "Primary"); approveAll.IsEnabled = can && block is null;
         approveAll.Click += (_, _) => { if (!Shifted()) foreach (var f in free) _ = Answer(f.JobId, () => _api!.ApproveAsync(f.JobId, _cts.Token)); };
         buttons.Children.Add(approveAll);
         body.Children.Add(buttons);
 
-        return (new Border { Style = Ui.Res<Style>("CardBox"), BorderBrush = Ui.Brush("Line"), Child = body }, live);
+        return (new Border { Style = Ui.Res<Style>("CardBox"), BorderBrush = Ui.Brush(line), Child = body }, live);
     }
 
     /// <summary>One file of an order card: what it is, what it costs, and its own three answers.</summary>
@@ -750,26 +754,27 @@ public partial class MainWindow : Window
 
         if (_confirmReject == j.JobId.ToString() && JobText.RefundWarning(j) is { } refund)
         {
-            var ask = RejectConfirm(refund, can, () => _ = Answer(j.JobId, () => _api!.RejectAsync(j.JobId, null, _cts.Token)), top: 0);
+            var ask = RejectConfirm(refund, JobText.RejectYes(j), can, () => _ = Answer(j.JobId, () => _api!.RejectAsync(j.JobId, null, _cts.Token)), top: 0);
             ask.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(ask, 2); g.Children.Add(ask);
             return new Border { BorderBrush = Ui.Brush("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Child = g };
         }
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        buttons.Children.Add(RejectButton(j, can));
+        buttons.Children.Add(RejectButton(j, can, shortForm: true));
         var preview = Ui.B("Preview"); preview.Margin = new Thickness(8, 0, 8, 0); preview.IsEnabled = can; preview.Click += (_, _) => OpenPreview(j, block);
         buttons.Children.Add(preview);
-        buttons.Children.Add(AnswerButton("Approve", "Primary", can && block is null, j, guard: true, () => _api!.ApproveAsync(j.JobId, _cts.Token)));
+        buttons.Children.Add(AnswerButton(JobText.ApproveLabel(j, shortForm: true), "Primary", can && block is null, j, guard: true, () => _api!.ApproveAsync(j.JobId, _cts.Token)));
         Grid.SetColumn(buttons, 2); g.Children.Add(buttons);
         return new Border { BorderBrush = Ui.Brush("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Child = g };
     }
 
-    /// <summary>The amount, and whose money it is: "to collect" at the counter as always, or "paid online" with
-    /// "nothing to collect" under it, so a customer who has paid is never asked again.</summary>
+    /// <summary>The amount, and whose money it is: "to collect" at the counter as always, "paid" (green) with
+    /// "nothing to collect" under it, so a customer who has paid is never asked again, or "customer says paid" in the
+    /// warning colour, never green: that one is a claim the shopkeeper still has to check.</summary>
     private static StackPanel PayColumn(JobSummary j, int paise)
     {
         var pay = new StackPanel { Margin = new Thickness(22, 0, 0, 0) };
-        var label = Ui.T(JobText.PayLabel(j), "Eyebrow", JobText.IsPaid(j) ? "Ok" : null); label.HorizontalAlignment = HorizontalAlignment.Right;
+        var label = Ui.T(JobText.PayLabel(j), "Eyebrow", JobText.IsPaid(j) ? "Ok" : JobText.SaysPaid(j) ? "Warn" : null); label.HorizontalAlignment = HorizontalAlignment.Right;
         pay.Children.Add(label);
         pay.Children.Add(Ui.T(JobText.Money(paise), "Amount"));
         if (JobText.PaidNote(j) is { } nothing)
@@ -780,12 +785,21 @@ public partial class MainWindow : Window
         return pay;
     }
 
-    // ---------------------------------------------------------------- rejecting a paid request
-    /// <summary>"Reject" on one request. Unpaid: sent at once, as always. Paid: the money goes back to the customer,
-    /// so the card first says how much and waits for a second, deliberate click.</summary>
-    private Button RejectButton(JobSummary j, bool can)
+    /// <summary>Across a "customer says paid" card, above its buttons: what to look for in the UPI app before approving.</summary>
+    private static FrameworkElement CheckFirst(string text)
     {
-        if (!JobText.IsPaid(j)) return AnswerButton("Reject", "Danger", can, j, guard: true, () => _api!.RejectAsync(j.JobId, null, _cts.Token));
+        var words = Ui.T(text, "Body", "Warn"); words.FontWeight = FontWeights.SemiBold;
+        return new Border { Background = Ui.Brush("WarnSoft"), BorderBrush = Ui.Brush("WarnLine"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 12, 0, 0), Child = words };
+    }
+
+    // ---------------------------------------------------------------- rejecting a paid request
+    /// <summary>"Reject" on one request. Unpaid, or "customer says paid" (he says the money did not arrive, so there is
+    /// nothing to give back): sent at once, as always. Paid: the money goes back to the customer, by itself or from his
+    /// own hand, so the card first says how much and waits for a second, deliberate click.</summary>
+    private Button RejectButton(JobSummary j, bool can, bool shortForm = false)
+    {
+        if (!JobText.IsPaid(j)) return AnswerButton(JobText.RejectLabel(j, shortForm), "Danger", can, j, guard: true, () => _api!.RejectAsync(j.JobId, null, _cts.Token));
         var b = Ui.B("Reject", "Danger"); b.IsEnabled = can;
         b.Click += (_, _) => AskReject(j.JobId.ToString());
         return b;
@@ -800,7 +814,7 @@ public partial class MainWindow : Window
 
     /// <summary>Takes the place of the answer buttons. "Yes" sits where "Approve" was, not where "Reject" was, and
     /// does nothing for the first moment, so the second half of a double click cannot confirm.</summary>
-    private FrameworkElement RejectConfirm(string warning, bool can, Action reject, double top = 12)
+    private FrameworkElement RejectConfirm(string warning, string yesLabel, bool can, Action reject, double top = 12)
     {
         var box = new StackPanel { Margin = new Thickness(0, top, 0, 0) };
         var words = Ui.T(warning, "Body", "Warn"); words.FontWeight = FontWeights.SemiBold; words.TextAlignment = TextAlignment.Right;
@@ -809,7 +823,7 @@ public partial class MainWindow : Window
         var back = Ui.B("No, go back"); back.Margin = new Thickness(0, 0, 8, 0);
         back.Click += (_, _) => { _confirmReject = null; Render(); };
         row.Children.Add(back);
-        var yes = Ui.B("Yes, reject and refund", "Danger"); yes.IsEnabled = can;
+        var yes = Ui.B(yesLabel, "Danger"); yes.IsEnabled = can;
         yes.Click += (_, _) =>
         {
             if (Shifted() || Clock() - _confirmRejectAt < TimeSpan.FromMilliseconds(450)) return;
@@ -1029,7 +1043,8 @@ public partial class MainWindow : Window
     {
         if (_api is null || _busy.ContainsKey(jobId)) return;
         // money is involved: a refusal may mean the payment is already on its way back to the customer
-        bool money = _state.Queue?.Jobs.FirstOrDefault(j => j.JobId == jobId) is { } asked && (asked.PaymentStatus is PaymentStatus.Paid or PaymentStatus.Refunded || asked.RefundStatus is not null);
+        bool money = _state.Queue?.Jobs.FirstOrDefault(j => j.JobId == jobId) is { } asked && (asked.PaymentStatus is PaymentStatus.Paid or PaymentStatus.Refunded || asked.RefundStatus is not null)
+            && !JobText.IsUpi(asked);        // paid to the shop's own UPI ID: nothing is ever refunded by itself
         _busy[jobId] = null;
         Render();
         try { await call(); _busy[jobId] = DateTimeOffset.UtcNow; }
@@ -1096,7 +1111,7 @@ public partial class MainWindow : Window
         var rows = jobs.Where(j => query.Length > 0 ? JobText.Matches(j, query) : !JobText.IsActive(j.Status))
                        .OrderByDescending(j => j.CreatedAt).Take(60).ToList();
         var now = ServerNow();
-        var sig = query + "|" + now.ToLocalTime().Date.DayOfYear + "|" + string.Join(",", rows.Select(j => $"{j.JobId:N}{(int)j.Status}{_runs.GetValueOrDefault(j.JobId)?.Reason}{j.PaymentStatus}{j.RefundStatus}"))
+        var sig = query + "|" + now.ToLocalTime().Date.DayOfYear + "|" + string.Join(",", rows.Select(j => $"{j.JobId:N}{(int)j.Status}{_runs.GetValueOrDefault(j.JobId)?.Reason}{j.PaymentStatus}{j.RefundStatus}{j.PaymentRail}"))
             // a paid request that did not go through has its own "Print again" in the list: everything that line shows
             + "|" + string.Join(",", rows.Where(JobText.CanPrintAgainBeforeRefund).Select(j => $"{_busy.ContainsKey(j.JobId)}{Offline}{Block(j, _state) ?? Paused()}{_confirmRetry == j.JobId}{_retryStep}{(_queueLook.TryGetValue(j.JobId, out var look) ? look : null)}{_leftByItself.Contains(j.JobId)}"));
         if (sig == _finishedShown) return;                         // a poll that changed nothing rebuilds nothing
@@ -1130,7 +1145,7 @@ public partial class MainWindow : Window
         var again = Ui.B("Print again"); again.IsEnabled = !busy && !Offline && block is null; again.Margin = new Thickness(14, 0, 0, 0); again.VerticalAlignment = VerticalAlignment.Center;
         again.Click += (_, _) => _ = AskPrintAgainAsync(j.JobId);
         DockPanel.SetDock(again, Dock.Right); row.Children.Add(again);
-        var note = Ui.T(busy ? "Sending your answer…" : Offline ? "No internet. You can answer when it is back." : block ?? JobText.HeldForAnHour, "Soft", !busy && !Offline && block is not null ? "Err" : null);
+        var note = Ui.T(busy ? "Sending your answer…" : Offline ? "No internet. You can answer when it is back." : block ?? JobText.PrintAgainNote(j), "Soft", !busy && !Offline && block is not null ? "Err" : null);
         note.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(note);
         return row;
@@ -1154,14 +1169,26 @@ public partial class MainWindow : Window
         mid.Children.Add(when);
         if (why is not null) { var w = Ui.T(why, "Soft"); w.Margin = new Thickness(0, 2, 0, 0); mid.Children.Add(w); }
         // money going back to the customer: where it stands, and what is left to do when it could not be sent
-        if (JobText.RefundNote(j) is { } refund) { var r = Ui.T(refund, "Soft", j.RefundStatus == RefundStatus.Failed ? "Err" : null); r.Margin = new Thickness(0, 2, 0, 0); mid.Children.Add(r); }
+        Border? owed = null;
+        if (JobText.RefundNote(j) is { } refund)
+        {
+            if (JobText.OwesMoney(j))
+            {
+                // paid to the shop's own UPI ID: nobody else can send this back, so it stands out from every other line of
+                // the list, on a line of its own under the row so a narrow window never cuts the amount off
+                var words = Ui.T(refund, "Body", "Err"); words.FontWeight = FontWeights.SemiBold;
+                owed = new Border { Background = Ui.Brush("ErrSoft"), BorderBrush = Ui.Brush("ErrLine"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10, 4, 10, 5), Margin = new Thickness(92, -6, 0, 12), HorizontalAlignment = HorizontalAlignment.Left, Child = words };
+            }
+            else { var r = Ui.T(refund, "Soft", j.RefundStatus == RefundStatus.Failed ? "Err" : null); r.Margin = new Thickness(0, 2, 0, 0); mid.Children.Add(r); }
+        }
         Grid.SetColumn(mid, 1); g.Children.Add(mid);
 
         var amount = Ui.T(JobText.Money(j.AmountPaise)); amount.FontSize = 17; amount.FontWeight = FontWeights.SemiBold; amount.HorizontalAlignment = HorizontalAlignment.Right;
         var money = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
         money.Children.Add(amount);
         // the customer comes to the counter with the code: say that this one is paid already, unless the money went back
-        if (JobText.IsPaid(j) && j.RefundStatus is null) { var paid = Ui.T("Paid online", "Soft", "Ok"); paid.HorizontalAlignment = HorizontalAlignment.Right; paid.TextWrapping = TextWrapping.NoWrap; money.Children.Add(paid); }
+        if (JobText.IsPaid(j) && j.RefundStatus is null) { var paid = Ui.T(JobText.PaidShort(j), "Soft", "Ok"); paid.HorizontalAlignment = HorizontalAlignment.Right; paid.TextWrapping = TextWrapping.NoWrap; money.Children.Add(paid); }
         Grid.SetColumn(money, 2); g.Children.Add(money);
 
         var colour = j.Status switch { JobStatus.Completed => "Ok", JobStatus.Failed or JobStatus.NeedsAttention => "Err", JobStatus.AwaitingApproval or JobStatus.Approved or JobStatus.Printing => "Brand", _ => "Muted" };
@@ -1171,7 +1198,13 @@ public partial class MainWindow : Window
         Grid.SetColumn(state, 3); g.Children.Add(state);
 
         UIElement content = g;
-        if (below is not null) { var both = new StackPanel(); both.Children.Add(g); both.Children.Add(below); content = both; }
+        if (owed is not null || below is not null)
+        {
+            var both = new StackPanel(); both.Children.Add(g);
+            if (owed is not null) both.Children.Add(owed);
+            if (below is not null) both.Children.Add(below);
+            content = both;
+        }
         return new Border { BorderBrush = Ui.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, last ? 0 : 1), Child = content };
     }
 

@@ -23,6 +23,10 @@ public enum JobStatus { AwaitingApproval, Approved, Printing, Completed, Failed,
 public enum PaymentStatus { NotRequired, Pending, Paid, Failed, Refunded }
 /// <summary>Set when this file's price is going back to the customer.</summary>
 public enum RefundStatus { Pending, Refunded, Failed }
+/// <summary>How the money of an online order reaches the shop. Verified: a payment service confirms it and refunds by
+/// itself. UpiDirect: straight to the shop's own UPI ID; "pending" on a waiting request then means "the customer says
+/// they paid", the shopkeeper's approval is the confirmation, and money owed back is returned by hand.</summary>
+public enum PaymentRail { UpiDirect, Verified }
 public enum Outcome { Completed, Failed, Uncertain }
 public enum Resolution { Completed, Failed, Retry }
 
@@ -31,7 +35,25 @@ public sealed record PrintOptions(int Copies, bool Color, bool Duplex, string? P
 public sealed record JobSummary(
     Guid JobId, string OrderShortCode, string DocumentName, int PageCount, int Copies, bool Color, bool Duplex,
     string? PageRange, int AmountPaise, JobStatus Status, DateTimeOffset CreatedAt, DateTimeOffset? ApprovalExpiresAt,
-    int AttemptCount, int OrderFiles = 1, int? OrderTotalPaise = null, PaymentStatus? PaymentStatus = null, RefundStatus? RefundStatus = null);
+    int AttemptCount, int OrderFiles = 1, int? OrderTotalPaise = null, PaymentStatus? PaymentStatus = null, RefundStatus? RefundStatus = null,
+    [property: JsonConverter(typeof(PaymentRailReader))] PaymentRail? PaymentRail = null);
+
+/// <summary>Reads payment_rail without letting a value this version does not know take the whole poll down: a rail
+/// added by a newer server reads as "not said" (null), and the request is then shown as the same payment status was
+/// shown before rails existed. Every other enum on the wire still fails loudly on an unknown value.</summary>
+public sealed class PaymentRailReader : JsonConverter<PaymentRail?>
+{
+    public override PaymentRail? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.String) { reader.Skip(); return null; }
+        return reader.GetString() switch { "upi_direct" => PaymentRail.UpiDirect, "verified" => PaymentRail.Verified, _ => null };
+    }
+
+    public override void Write(Utf8JsonWriter writer, PaymentRail? value, JsonSerializerOptions options)
+    {
+        if (value is { } rail) writer.WriteStringValue(rail == PaymentRail.UpiDirect ? "upi_direct" : "verified"); else writer.WriteNullValue();
+    }
+}
 
 public sealed record JobListResponse(string ShopCode, string ShopName, IReadOnlyList<JobSummary> Jobs, int ContractVersion);
 

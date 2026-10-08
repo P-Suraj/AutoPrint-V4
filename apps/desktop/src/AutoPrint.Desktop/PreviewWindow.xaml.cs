@@ -49,6 +49,15 @@ public partial class PreviewWindow : Window
         AmountText.Text = JobText.Money(job.AmountPaise);
         PayLabel.Text = JobText.PayLabel(job);
         if (JobText.IsPaid(job)) PayLabel.Foreground = Ui.Brush("Ok");
+        // the customer says they paid by UPI: a claim to check, so never the green of a confirmed payment
+        if (JobText.UpiCheck(job) is { } check) { PayLabel.Foreground = Ui.Brush("Warn"); CheckText.Text = check; CheckBox1.Visibility = Visibility.Visible; }
+        ApproveBtn.Content = JobText.ApproveLabel(job); RejectBtn.Content = JobText.RejectLabel(job);
+        // "Money received, approve" beside "Not received, reject" is wider than a narrow window: there, the shorter pair
+        if (JobText.SaysPaid(job)) SizeChanged += (_, _) =>
+        {
+            bool narrow = ActualWidth < 740;
+            if (ApproveBtn.Content as string != JobText.ApproveLabel(job, narrow)) { ApproveBtn.Content = JobText.ApproveLabel(job, narrow); RejectBtn.Content = JobText.RejectLabel(job, narrow); }
+        };
         Height = Math.Min(Height, SystemParameters.WorkArea.Height); Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         JobChanged(job);
         Loaded += (_, _) => Ready = LoadAsync();
@@ -137,8 +146,9 @@ public partial class PreviewWindow : Window
     private void OnApprove(object sender, RoutedEventArgs e) { Choice = PreviewChoice.Approve; Close(); }
     private long? _rejectAsked;       // when "Reject" was first pressed on a paid request (Environment.TickCount64)
 
-    /// <summary>Rejecting a paid request sends its money back to the customer: the first click says how much, the
-    /// second one rejects. The same button is under the pointer both times, so the second half of a double click is ignored.</summary>
+    /// <summary>Rejecting a paid request sends its money back to the customer, by itself or (UPI to the shop) from the
+    /// shopkeeper's own hand: the first click says how much, the second one rejects. A "customer says paid" request is
+    /// not paid, so it is rejected at the first click like any unpaid one. The same button is under the pointer both times, so the second half of a double click is ignored.</summary>
     private void OnReject(object sender, RoutedEventArgs e)
     {
         if (JobText.RefundWarning(_job) is { } refund)
@@ -147,7 +157,7 @@ public partial class PreviewWindow : Window
             {
                 _rejectAsked = Environment.TickCount64;
                 Why.Text = refund; Why.Foreground = Ui.Brush("Warn"); Why.FontWeight = FontWeights.SemiBold;
-                RejectBtn.Content = "Yes, reject and refund";
+                RejectBtn.Content = JobText.RejectYes(_job);
                 return;
             }
             if (Environment.TickCount64 - _rejectAsked < 600) return;

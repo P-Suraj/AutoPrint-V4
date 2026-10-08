@@ -1,7 +1,7 @@
 // The shopkeeper's page. Today it is reached through a private link (/shop#key=...) handed over by the founder.
 // The key is read once from the link fragment (which browsers never send to a server), kept in this browser, and
 // removed from the address bar. Later sign-in methods (phone, email) will end by giving this page the same kind of key.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
 import QRCode from "qrcode";
 import { ApiError, shopApi, shopAuth, type Schemas } from "../api";
 import { KINDS, KIND_LABEL, emptyForm, formToTables, tablesToForm, type Kind, type PriceForm, type Tier } from "../rates";
@@ -310,6 +310,111 @@ function Dashboard({ shopKey: key, onSignOut }: { shopKey: string; onSignOut: ()
   );
 }
 
+// What the server says about how this shop is paid online.
+type PaySetup = { available: boolean; canSetUp: boolean; autoAvailable: boolean; rail: Schemas["PaymentRail"] | null; upiId: string | null; payeeName: string | null };
+const NO_PAY: PaySetup = { available: false, canSetUp: false, autoAvailable: false, rail: null, upiId: null, payeeName: null };
+const paySetup = (s: Schemas["ShopSettings"]): PaySetup => ({
+  available: !!s.payments_available, canSetUp: !!s.payments_can_be_set_up, autoAvailable: !!s.auto_available,
+  rail: s.payment_rail ?? null, upiId: s.upi_id ?? null, payeeName: s.upi_payee_name ?? null,
+});
+
+/** What a UPI app reads from a QR code: who is to be paid. No amount, so scanning it only shows the name. */
+export const upiCheckLink = (upiId: string, payeeName: string) => `upi://pay?pa=${upiId}&pn=${encodeURIComponent(payeeName)}&cu=INR`;
+
+/** Says in plain words what is wrong with a typed UPI ID, or null when its shape is right. The server checks again. */
+export function upiIdProblem(typed: string): string | null {
+  const id = typed.trim();
+  if (!id) return "Type your UPI ID.";
+  if (/\s/.test(id)) return "A UPI ID has no spaces. Check it and type it again.";
+  if (!id.includes("@")) return "A UPI ID has an @ in it, like yourshop@okaxis.";
+  if (!/^[A-Za-z0-9._-]{2,}@[A-Za-z][A-Za-z0-9.-]+$/.test(id) || id.length > 320) return "That UPI ID does not look right. It looks like name@bank.";
+  return null;
+}
+
+// The shopkeeper's whole payment set-up: the shop's UPI ID, typed once. It has its own button and saves by itself
+// (it is not part of "Save" below). Right after saving, and whenever an ID is saved, a QR code lets the shopkeeper
+// check with his own phone that the ID is his: a typing mistake would send customers' money to a stranger.
+function UpiSetup({ shopKey, pay, shopName, onSaved, onExpired }: {
+  shopKey: string; pay: PaySetup; shopName: string; onSaved: (s: Schemas["ShopSettings"]) => void; onExpired: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [id, setId] = useState("");
+  const [payee, setPayee] = useState(() => pay.payeeName || shopName);     // pre-filled: most shops want their own name here
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
+  const [qr, setQr] = useState<string | null>(null);
+  const form = !pay.upiId || editing;
+  const savedName = pay.payeeName || shopName;
+
+  useEffect(() => {
+    if (!pay.upiId) { setQr(null); return; }
+    let alive = true;
+    QRCode.toDataURL(upiCheckLink(pay.upiId, savedName), { width: 360, margin: 1, errorCorrectionLevel: "M" }).then((u) => alive && setQr(u)).catch(() => undefined);
+    return () => { alive = false; };
+  }, [pay.upiId, savedName]);
+
+  async function save() {
+    if (busy) return;
+    const upiId = id.trim();
+    const payeeName = (payee.trim() || shopName.trim()).slice(0, 60);
+    const problem = upiIdProblem(upiId) ?? (payeeName ? null : "Type the name customers will see.");
+    if (problem) { setError(problem); return; }
+    setError(null); setBusy(true);
+    try {
+      const s = await shopApi.setUpi(shopKey, { upi_id: upiId, payee_name: payeeName });
+      onSaved(s); setEditing(false); setJustSaved(true);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "unauthorized") onExpired(); else setError(msg(e));
+    } finally { setBusy(false); }
+  }
+  // These fields sit inside the settings form: Enter here saves the UPI ID, not the prices.
+  const onEnter = (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter") { e.preventDefault(); void save(); } };
+
+  return (
+    <div className="upi" role="group" aria-label="Get paid by UPI">
+      <h3>Get paid by UPI</h3>
+      {form ? (
+        <>
+          {!pay.upiId && <p className="field-note">Customers pay straight to your UPI ID. Type it once.</p>}
+          <div className="upi-fields">
+            <label className="field">
+              <span className="field-label">Your UPI ID</span>
+              <input type="text" inputMode="email" autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} maxLength={320} placeholder="yourshop@okaxis"
+                     value={id} aria-invalid={!!error} onChange={(e) => { setError(null); setId(e.target.value); }} onKeyDown={onEnter} />
+              <span className="field-note">It is printed on your UPI scanner or shown in your UPI app.</span>
+            </label>
+            <label className="field">
+              <span className="field-label">Name customers will see</span>
+              <input type="text" maxLength={60} autoComplete="off" value={payee} onChange={(e) => { setError(null); setPayee(e.target.value); }} onKeyDown={onEnter} />
+            </label>
+          </div>
+          <div className="upi-actions">
+            <button type="button" className="primary" disabled={busy} onClick={() => void save()}>{busy ? <><i className="spinner" />Saving…</> : "Save UPI ID"}</button>
+            {pay.upiId && <button type="button" className="link" disabled={busy} onClick={() => { setEditing(false); setError(null); }}>Keep the old one</button>}
+          </div>
+          {error && <p role="alert" className="error">{error}</p>}
+        </>
+      ) : (
+        <>
+          <p className="upi-saved">
+            <span><strong className="upi-id">{pay.upiId}</strong><small>{savedName}</small></span>
+            {pay.canSetUp && <button type="button" className="link" onClick={() => { setId(pay.upiId ?? ""); setPayee(savedName); setJustSaved(false); setEditing(true); }}>Change</button>}
+          </p>
+          {justSaved && <p role="status" className="found"><span className="tick"><Icon.check size={14} /></span>UPI ID saved. Check it once with your phone.</p>}
+          <details className="peek upi-check" open={justSaved || undefined}>
+            <summary>Check that this UPI ID is yours</summary>
+            <div className="upi-check-body">
+              {qr && <img className="qr" src={qr} alt="QR code to check your UPI ID" width={180} height={180} />}
+              <p>Scan this with your own phone. If your UPI app shows your name, it is right. Do not pay.</p>
+            </div>
+          </details>
+        </>
+      )}
+    </div>
+  );
+}
+
 // What the shopkeeper decides: the shop's name, whether it prints in colour, and its prices. It loads by itself and
 // fails by itself: if this panel cannot load, the rest of the dashboard still works.
 function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSaved: (name: string) => void; onExpired: () => void }) {
@@ -319,8 +424,10 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
   const [colour, setColour] = useState(true);
   const [form, setForm] = useState<PriceForm>(emptyForm);
   const [hasPrices, setHasPrices] = useState(true);
-  // Online payment: possible only once AutoPrint has linked the shop's own payment account (`canPay`).
-  const [canPay, setCanPay] = useState(false);
+  // Online payment: possible once the shop has a way to be paid (`canPay`): its own UPI ID, typed in the block below,
+  // or a verified payment account. `pay` is what the server last said about that; the two choices are the form's own.
+  const [pay, setPay] = useState<PaySetup>(NO_PAY);
+  const canPay = pay.available;
   const [online, setOnline] = useState(false);
   const [auto, setAuto] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -331,7 +438,8 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
     setName(s.shop_name); setColour(s.color_enabled);
     setHasPrices(!!(s.bw && s.color));
     const on = s.payments_available && s.online_payments;
-    setCanPay(s.payments_available); setOnline(on); setAuto(on && s.print_mode === "auto");   // printing by itself exists only with online payments
+    // printing by itself exists only with online payments that are confirmed without a person
+    setPay(paySetup(s)); setOnline(on); setAuto(on && s.auto_available && s.print_mode === "auto");
     setForm(s.bw && s.color ? tablesToForm(s.bw, s.color) : emptyForm());
   }, []);
 
@@ -357,7 +465,7 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
     setError(null); setSaved(false); setBusy(true);
     try {
       // A shop whose payment account is not linked sends nothing about payments: the server keeps what it has.
-      const payments = canPay ? { online_payments: online, print_mode: online && auto ? "auto" as const : "manual" as const } : {};
+      const payments = canPay ? { online_payments: online, print_mode: online && auto && pay.autoAvailable ? "auto" as const : "manual" as const } : {};
       const s = await shopApi.saveSettings(shopKey, { shop_name: shopName, color_enabled: colour, bw: tables.bw, color: tables.color, ...payments });
       show(s); onSaved(s.shop_name); setSaved(true);
     } catch (e) {
@@ -365,6 +473,10 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
       else setError(e instanceof ApiError && e.code === "invalid_items" ? "These prices could not be saved. Check each price and try again." : msg(e));
     } finally { setBusy(false); }
   }
+
+  // The UPI block: offered when the server can take a UPI ID, and kept (with its check) whenever one is saved.
+  // A shop on a verified payment account has nothing to type here.
+  const showUpi = pay.rail !== "verified" && (pay.canSetUp || !!pay.upiId);
 
   return (
     <section className="card rise">
@@ -391,19 +503,33 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
             </div>
           </div>
 
+          {showUpi && (
+            <UpiSetup shopKey={shopKey} pay={pay} shopName={name} onExpired={onExpired}
+                      onSaved={(s) => {
+                        // Only what the server says about being paid is taken over: prices typed but not saved yet stay as typed.
+                        const next = paySetup(s);
+                        setPay(next);
+                        if (!next.available) setOnline(false);
+                        if (!next.available || !next.autoAvailable) setAuto(false);
+                      }} />
+          )}
+
           <div className="settings-top">
             <div className="field">
               <Segmented label="Online payments" value={online ? "on" : "off"} disabled={!canPay}
                          onChange={(v) => { touched(); setOnline(v === "on"); if (v === "off") setAuto(false); }}
                          options={[{ value: "off", label: "Pay at the counter" }, { value: "on", label: "Pay online" }]} />
-              <span className="field-note">{!canPay ? "Not set up yet. Ask AutoPrint to link your payment account."
+              <span className="field-note">{!canPay ? (pay.canSetUp ? "Save your UPI ID first. Then you can switch this on." : "Online payment is not available yet.")
+                : pay.rail === "upi_direct" ? (online ? "Customers pay your UPI ID from their phone before they come. You check the money arrived, then approve."
+                  : "Customers pay you at the counter, as now. Choose Pay online to be paid on your UPI ID before they come.")
                 : online ? "Customers pay on their phone after sending. You see a request once it is paid."
                 : "Customers pay you at the counter, as now."}</span>
             </div>
             <div className="field">
-              <Segmented label="Print mode" value={auto ? "auto" : "manual"} disabled={!online} onChange={(v) => { touched(); setAuto(v === "auto"); }}
+              <Segmented label="Print mode" value={auto ? "auto" : "manual"} disabled={!online || !pay.autoAvailable} onChange={(v) => { touched(); setAuto(v === "auto"); }}
                          options={[{ value: "manual", label: "I approve every request" }, { value: "auto", label: "Print by itself once paid" }]} />
-              <span className="field-note">{!online ? "Printing by itself is possible only with online payments."
+              <span className="field-note">{canPay && !pay.autoAvailable ? "Printing by itself needs payments that are confirmed automatically. With a UPI ID you confirm each one yourself."
+                : !online ? "Printing by itself is possible only with online payments."
                 : auto ? "A paid request prints without anyone pressing Approve, so keep the printer ready."
                 : "Nothing prints until you press Approve."}</span>
             </div>

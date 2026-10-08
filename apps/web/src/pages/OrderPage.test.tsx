@@ -327,4 +327,158 @@ describe("paying online", () => {
     await tick(CONFIRM_MS * 2);
     expect(refreshPayment).not.toHaveBeenCalled();
   });
+
+  it("with the rail said to be verified everything is as it was: the wait after coming back, the wording, the cancel question", async () => {
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    getOrder.mockResolvedValue(online({ payment_rail: "verified", payment_claimed: false }));
+    refreshPayment.mockResolvedValue({ payment_status: "pending" });
+    open("?from=payment");
+    await tick(0);
+    expect(screen.getByText("Confirming your payment. Do not pay again.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Pay/ })).toBeNull();
+    await tick(CONFIRM_MS);
+    expect(payButton()).toBeTruthy();
+    expect(refreshPayment).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel this print" }));
+    expect(ask).toHaveBeenCalledWith("Cancel this print request?");
+    cleanup();
+    getOrder.mockResolvedValue(online({ payment_rail: "verified", payment_status: "paid", pay_by: null, job: "awaiting_approval", can_cancel: true }));
+    open();
+    await tick(0);
+    expect(screen.getByText("Paid online · ₹6")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel this print" }));
+    expect(ask).toHaveBeenLastCalledWith("Cancel this print request?");
+    ask.mockRestore();
+  });
+});
+
+// Paid by UPI straight to the shop's own UPI ID (payment_rail "upi_direct"). The customer says "I have paid" on the
+// pay page, which proves nothing; the shopkeeper checks his own UPI app and approves or rejects.
+describe("paying the shop by UPI", () => {
+  type Extra = Partial<Schemas["OrderView"]> & { job?: Job; order?: Schemas["OrderView"]["status"]; file?: Partial<Schemas["OrderJobView"]> };
+  const upi = ({ job = "awaiting_payment", order = "submitted", file = {}, ...extra }: Extra = {}): Schemas["OrderView"] => {
+    const v = view(order, job);
+    return { ...v, payment_mode: "finflow", payment_rail: "upi_direct", payment_claimed: false, payment_status: "pending",
+      pay_by: new Date(Date.now() + 20 * 60_000).toISOString(), refund_status: null, refund_paise: 0, can_cancel: order === "submitted", ...extra,
+      jobs: [{ ...v.jobs[0], customer_message: job === "awaiting_payment" ? "Waiting for your payment." : v.jobs[0].customer_message, ...file }] };
+  };
+  const claimed = (extra: Extra = {}) => upi({ payment_claimed: true, file: { customer_message: "Waiting for the shop to approve your print." }, ...extra });
+  const payButton = () => screen.queryByRole("button", { name: "Pay ₹6 by UPI" });
+  const anyPayButton = () => screen.queryByRole("button", { name: /^Pay/ });
+  const text = () => document.body.textContent ?? "";
+
+  it("an unpaid order has one button that says by UPI, the time left, and goes to the pay page", async () => {
+    getOrder.mockResolvedValue(upi());
+    payOrder.mockResolvedValue({ checkout_url: "https://autoprint.example/pay/abc", pay_by: new Date().toISOString() });
+    open();
+    await tick(0);
+    expect(payButton()).toBeTruthy();
+    expect(screen.getByText("Pay within 20 min. The shop sees your request once it is paid.")).toBeTruthy();
+    expect(screen.queryByText("Say this code at the counter")).toBeNull();
+    expect(refreshPayment).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(payButton()!); });
+    expect(leave).toHaveBeenCalledWith("https://autoprint.example/pay/abc");
+  });
+
+  it("back from the pay page without having said paid, the pay button is there at once and the server is asked only once", async () => {
+    getOrder.mockResolvedValue(upi());
+    refreshPayment.mockResolvedValue({ payment_status: "pending" });
+    open("?from=payment");
+    await tick(0);
+    expect(payButton()).toBeTruthy();
+    expect(text()).not.toMatch(/Confirming|Not confirmed yet/);
+    expect(screen.getByTestId("where").textContent).toBe("");
+    expect(refreshPayment).toHaveBeenCalledTimes(1);
+    expect(refreshPayment).toHaveBeenCalledWith(ID, "secret");
+    await tick(CONFIRM_MS + PAYMENT_REFRESH_MS * 3);
+    expect(refreshPayment).toHaveBeenCalledTimes(1);
+    expect(payButton()).toBeTruthy();
+    expect(text()).not.toMatch(/Confirming|Not confirmed yet/);
+  });
+
+  it("after I have paid there is no pay button: the shop is checking, and the code can be said at the counter", async () => {
+    getOrder.mockResolvedValue(claimed());
+    refreshPayment.mockResolvedValue({ payment_status: "pending" });
+    open("?from=payment");
+    await tick(0);
+    expect(screen.getByText("The shop is checking your payment.")).toBeTruthy();
+    expect(screen.getByText("The shop approves your print once it sees the money.")).toBeTruthy();
+    expect(screen.getByText("Waiting for the shop to approve your print.")).toBeTruthy();
+    expect(screen.getByText("Say this code at the counter")).toBeTruthy();
+    expect(anyPayButton()).toBeNull();
+    expect(text()).not.toMatch(/Paid by UPI|Paid online|Confirming|Pay within/);      // saying so proves nothing
+    await tick(CONFIRM_MS * 2);
+    expect(anyPayButton()).toBeNull();                                                // and no pay button comes back later
+    expect(refreshPayment).toHaveBeenCalledTimes(1);
+    cleanup();
+    open();                                                                           // the same on a plain reload
+    await tick(0);
+    expect(screen.getByText("The shop is checking your payment.")).toBeTruthy();
+    expect(anyPayButton()).toBeNull();
+  });
+
+  it("once the shop approves, the paid mark says by UPI", async () => {
+    getOrder.mockResolvedValue(claimed({ payment_status: "paid", pay_by: null, job: "approved", file: {} }));
+    open();
+    await tick(0);
+    expect(screen.getByText("Paid by UPI · ₹6")).toBeTruthy();
+    expect(screen.getByText("Say this code at the counter")).toBeTruthy();
+    expect(text()).not.toMatch(/Paid online|checking your payment/);
+    expect(anyPayButton()).toBeNull();
+  });
+
+  it("when the shop rejects or does not answer, it says the payment was not confirmed and where to get it back", async () => {
+    for (const [order, job] of [["closed", "rejected"], ["expired", "expired"]] as const) {
+      getOrder.mockResolvedValue(claimed({ payment_status: "failed", pay_by: null, order, job, file: {} }));
+      open();
+      await tick(0);
+      expect(screen.getByText("The shop did not confirm your payment. If you paid, show the payment at the counter and the shop will return it.")).toBeTruthy();
+      expect(text()).not.toMatch(/not completed in time/);
+      expect(anyPayButton()).toBeNull();
+      cleanup();
+    }
+    // never said paid and ran out of time: yesterday's line
+    getOrder.mockResolvedValue(upi({ payment_status: "failed", pay_by: null, order: "expired", job: "expired" }));
+    open();
+    await tick(0);
+    expect(screen.getByText("Payment was not completed in time. Start a new order.")).toBeTruthy();
+    cleanup();
+    // cancelled by the customer after saying paid: only where to get the money back
+    getOrder.mockResolvedValue(claimed({ payment_status: "failed", pay_by: null, order: "cancelled", job: "cancelled", file: {} }));
+    open();
+    await tick(0);
+    expect(screen.getByText("If you paid, show the payment at the counter and the shop will return it.")).toBeTruthy();
+    expect(text()).not.toMatch(/did not confirm|not completed in time/);
+  });
+
+  it("money the shop owes back is collected at the counter, for the order and for each file", async () => {
+    getOrder.mockResolvedValue(claimed({ payment_status: "paid", pay_by: null, order: "closed", job: "failed", amount_paise: 1000,
+      refund_status: "failed", refund_paise: 600, file: { refund_status: "failed", amount_paise: 600 } }));
+    open();
+    await tick(0);
+    expect(screen.getByText("The shop owes you ₹6 back. Collect it at the counter.")).toBeTruthy();
+    expect(screen.getByText("Collect ₹6 back at the counter")).toBeTruthy();
+    expect(text()).not.toMatch(/could not be completed automatically|Refund: ask/);
+  });
+
+  it("cancelling after saying paid, or once paid, first says to ask the shop for the money", async () => {
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const cancelOrder = vi.mocked(api.cancelOrder);
+    cancelOrder.mockReset();
+    for (const order of [claimed(), claimed({ payment_status: "paid", pay_by: null, job: "awaiting_approval" })]) {
+      getOrder.mockResolvedValue(order);
+      open();
+      await tick(0);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel this print" }));
+      expect(ask).toHaveBeenLastCalledWith("Cancel this print request? If you already paid, ask the shop to return it.");
+      cleanup();
+    }
+    getOrder.mockResolvedValue(upi());                                // nothing said, nothing paid: the plain question
+    open();
+    await tick(0);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel this print" }));
+    expect(ask).toHaveBeenLastCalledWith("Cancel this print request?");
+    expect(cancelOrder).not.toHaveBeenCalled();
+    ask.mockRestore();
+  });
 });

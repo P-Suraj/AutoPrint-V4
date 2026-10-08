@@ -154,6 +154,7 @@ public class ContractTests
     [InlineData("Resolution", typeof(Resolution))]
     [InlineData("PaymentStatus", typeof(PaymentStatus))]
     [InlineData("RefundStatus", typeof(RefundStatus))]
+    [InlineData("PaymentRail", typeof(PaymentRail))]
     public void Enums_match_the_api(string schema, Type type)
     {
         var api = Schemas.GetProperty(schema).GetProperty("enum").EnumerateArray().Select(x => x.GetString()!).OrderBy(x => x).ToArray();

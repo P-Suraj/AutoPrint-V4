@@ -64,14 +64,14 @@ function Track({ status }: { status: JobStatus }) {
 
 // One job card. Redrawn only when its own status or wording changes, not on every poll.
 const REFUND_NOTE = { pending: "Refund on its way", refunded: "Refunded", failed: "Refund: ask at the counter" } as const;
-const Job = memo(function Job({ status, message, name, refund }: { status: JobStatus; message: string; name: string; refund?: keyof typeof REFUND_NOTE | null }) {
+const Job = memo(function Job({ status, message, name, refund }: { status: JobStatus; message: string; name: string; refund?: string | null }) {
   return (
     <li className={`card job ${TONE[status]}`}>
       <StatusArt status={status} />
       {/* keyed by status: a change of state fades in softly instead of snapping */}
       <span key={status} className="status swap" data-status={status} aria-live="polite">{message}</span>
       <strong className="ellipsis doc">{name}</strong>
-      {refund && <span className="refund">{REFUND_NOTE[refund]}</span>}
+      {refund && <span className="refund">{refund}</span>}
       <Track status={status} />
     </li>
   );
@@ -162,23 +162,27 @@ export default function OrderPage() {
 
   // Back from the payment page and nothing confirmed yet: the server asks the payment service. Once now, then every
   // 30 seconds, never more often (`askedAt` holds that even if this effect starts twice). The usual polling shows the result.
+  // Paid by UPI straight to the shop (`upi_direct`): no payment service will ever confirm anything, the shopkeeper
+  // does. So the server is asked once (a lost "I have paid" is found that way) and not again.
   const unconfirmed = returned && order?.payment_mode === "finflow" && order.payment_status === "pending";
+  const once = order?.payment_rail === "upi_direct";
   useEffect(() => {
     if (!unconfirmed || !secret) return;
     let alive = true;
     const ask = async () => {
       if (document.visibilityState === "hidden" || Date.now() - askedAt.current < PAYMENT_REFRESH_MS - 1000) return;
+      if (once && askedAt.current) return;
       askedAt.current = Date.now();
       try {
         const r = await api.refreshPayment(orderId, secret);
-        if (alive && r.payment_status !== "pending") void refresh();
+        if (alive && (once || r.payment_status !== "pending")) void refresh();
       } catch { /* nothing to show: the order itself is still asked for, and that answer is the one that counts */ }
     };
     void ask();
-    const t = window.setInterval(ask, PAYMENT_REFRESH_MS);
+    const t = once ? undefined : window.setInterval(ask, PAYMENT_REFRESH_MS);
     document.addEventListener("visibilitychange", ask);
     return () => { alive = false; window.clearInterval(t); document.removeEventListener("visibilitychange", ask); };
-  }, [unconfirmed, orderId, secret, refresh]);
+  }, [unconfirmed, once, orderId, secret, refresh]);
 
   // "Pay within 14 min" counts down while a payment is awaited.
   const payBy = order?.pay_by ?? null;
@@ -206,7 +210,9 @@ export default function OrderPage() {
   }, [order, allDone]);
 
   async function cancel() {
-    if (!secret || cancelling || !window.confirm("Cancel this print request?")) return;
+    // Paid by UPI straight to the shop: nothing returns the money by itself, so the customer is told before cancelling.
+    const mayHavePaid = order?.payment_mode === "finflow" && order.payment_rail === "upi_direct" && (order.payment_claimed || order.payment_status === "paid");
+    if (!secret || cancelling || !window.confirm(`Cancel this print request?${mayHavePaid ? " If you already paid, ask the shop to return it." : ""}`)) return;
     setCancelling(true); setCancelError(null);
     try { await api.cancelOrder(orderId, secret); }
     catch (e) { setCancelError(e instanceof ApiError ? e.message : "Could not cancel. Please try again."); }
@@ -252,9 +258,21 @@ export default function OrderPage() {
   const open = order.status === "submitted";
   const amount = order.amount_paise != null ? rupees(order.amount_paise) : null;
   const minutesLeft = payBy ? Math.ceil((new Date(payBy).getTime() - now) / 60_000) : 0;
-  const payButton = <button className="primary big" onClick={pay} disabled={paying}>{paying ? <><i className="spinner" />Opening the payment page…</> : amount ? `Pay ${amount}` : "Pay"}</button>;
+  // The rail. `direct`: the customer pays the shop's own UPI ID and says so ("I have paid", which proves nothing);
+  // the shopkeeper looks at his own UPI app and approves or rejects. Any other rail behaves as it always did.
+  const direct = online && order.payment_rail === "upi_direct";
+  const claimed = direct && order.payment_claimed;
+  const checking = claimed && paid === "pending" && open;
+  const payButton = <button className="primary big" onClick={pay} disabled={paying}>{paying ? <><i className="spinner" />Opening the payment page…</> : amount ? `Pay ${amount}${direct ? " by UPI" : ""}` : direct ? "Pay by UPI" : "Pay"}</button>;
   let payBox: ReactNode = null;
-  if (paid === "pending" && returned) {
+  if (checking) {
+    payBox = <><p role="status" className="waiting">The shop is checking your payment.</p><p className="meta">The shop approves your print once it sees the money.</p></>;
+  } else if (claimed && paid === "pending") {
+    payBox = null;                              // said paid, and the order is over without an answer about the money yet: the lines below say the rest
+  } else if (claimed && paid === "failed" && !open) {
+    // the shop rejected, nobody answered in time, or the customer cancelled after saying paid
+    payBox = <p>{order.status === "cancelled" ? "" : "The shop did not confirm your payment. "}If you paid, show the payment at the counter and the shop will return it.</p>;
+  } else if (paid === "pending" && returned && !direct) {
     payBox = confirming
       ? <p role="status" className="waiting"><i className="spinner dark" />Confirming your payment. Do not pay again.</p>
       : <><p role="status">Not confirmed yet. If money left your account it will be confirmed or returned automatically.</p>{open && payButton}</>;
@@ -271,26 +289,32 @@ export default function OrderPage() {
       : <p>Payment was not completed in time. Start a new order.</p>;
   }
   const refundAmount = order.refund_paise > 0 ? rupees(order.refund_paise) : "Your payment";
+  // On the direct rail a refund that is "failed" is not a fault: it means the shop hands the money back itself.
+  const owed = direct && order.refund_status === "failed";
+  const refundNote = (j: Order["jobs"][number]) => (!online || !j.refund_status ? null
+    : direct && j.refund_status === "failed" ? `Collect ${j.amount_paise != null ? rupees(j.amount_paise) : "your money"} back at the counter`
+    : REFUND_NOTE[j.refund_status]);
   return (
     <main>
       <TopBar />
       <header className={`ticket${allDone ? " done" : ""}`}>
         <p className="eyebrow">{order.shop_name}</p>
         <h1>Order <span className="code">{order.short_code}</span></h1>
-        {!calledOff && !unpaid && <p className="ticket-hint">Say this code at the counter</p>}
+        {!calledOff && (!unpaid || checking) && <p className="ticket-hint">Say this code at the counter</p>}
       </header>
       {stale && <p className="note" role="status">Updates are delayed. Check your connection; this page keeps trying by itself.</p>}
       {order.jobs.length === 0 && <p className="note">This order has not been sent to the shop yet.</p>}
       {payBox && <section className="card paybox">{payBox}{payError && <p role="alert" className="error">{payError}</p>}</section>}
       <ul className="jobs">
-        {order.jobs.map((j) => <Job key={j.job_id} status={j.status} message={j.customer_message} name={j.document_name} refund={online ? j.refund_status : null} />)}
+        {order.jobs.map((j) => <Job key={j.job_id} status={j.status} message={j.customer_message} name={j.document_name} refund={refundNote(j)} />)}
       </ul>
       <div className="order-foot">
         {!online && amount && !nothingToPay && <p className="pay"><strong>{amount}</strong> · pay at the counter</p>}
-        {paid === "paid" && <p className="paid"><span className="tick"><Icon.check size={13} /></span>Paid online{amount ? ` · ${amount}` : ""}</p>}
+        {paid === "paid" && <p className="paid"><span className="tick"><Icon.check size={13} /></span>{direct ? "Paid by UPI" : "Paid online"}{amount ? ` · ${amount}` : ""}</p>}
         {online && order.refund_status === "pending" && <p role="status">{refundAmount} is being refunded to you.</p>}
         {online && order.refund_status === "refunded" && <p role="status">{refundAmount} was refunded.</p>}
-        {online && order.refund_status === "failed" && <p role="alert" className="error">The refund could not be completed automatically. Please ask at the counter.</p>}
+        {owed && <p role="status" className="owed">{order.refund_paise > 0 ? `The shop owes you ${rupees(order.refund_paise)} back.` : "The shop owes you money back."} Collect it at the counter.</p>}
+        {online && !owed && order.refund_status === "failed" && <p role="alert" className="error">The refund could not be completed automatically. Please ask at the counter.</p>}
         {order.status === "submitted" && order.approval_expires_at && order.jobs.some((j) => j.status === "awaiting_approval") && <p className="meta">The shop has until {new Date(order.approval_expires_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} to approve this.</p>}
         {live && <p className="meta live"><i className="dot" />This page updates by itself. You can keep it open.</p>}
         {order.can_cancel && <button className="link danger" onClick={cancel} disabled={cancelling}>{cancelling ? "Cancelling…" : "Cancel this print"}</button>}

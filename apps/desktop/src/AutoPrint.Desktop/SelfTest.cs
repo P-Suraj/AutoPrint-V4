@@ -111,6 +111,34 @@ internal static partial class SelfTest
         Job("K7QA", "Hall ticket.pdf", 1, 2, false, false, null, 400, JobStatus.Completed, 150, 1),
     ];
 
+    // paid by UPI straight to the shop (made-up): "customer says paid" is a claim to check, never the green of a
+    // confirmed payment; once he has approved one file the order is paid; money owed back is returned by hand
+    private static JobSummary Upi(JobSummary j, PaymentStatus payment, RefundStatus? refund = null) => j with { PaymentRail = PaymentRail.UpiDirect, PaymentStatus = payment, RefundStatus = refund };
+    private static readonly JobSummary UW1 = Upi(Job("H7PX", "Scholarship form.pdf", 4, 2, false, true, null, 1600, JobStatus.AwaitingApproval, 4), PaymentStatus.Pending);
+    private static readonly JobSummary[] UpiOrder =
+    [
+        Upi(Job("D4MV", "Record cover.pdf", 1, 1, true, false, null, 1000, JobStatus.AwaitingApproval, 1) with { OrderFiles = 3, OrderTotalPaise = 7400 }, PaymentStatus.Pending),
+        Upi(Job("D4MV", "Experiment 1 to 6.pdf", 14, 1, false, true, null, 1400, JobStatus.AwaitingApproval, 1) with { OrderFiles = 3, OrderTotalPaise = 7400 }, PaymentStatus.Pending),
+        Upi(Job("D4MV", "Graph sheets.pdf", 25, 2, false, false, null, 5000, JobStatus.AwaitingApproval, 1) with { OrderFiles = 3, OrderTotalPaise = 7400 }, PaymentStatus.Pending),
+    ];
+    // the same kind of order after he approved its first file: paid, and rejecting what is left means handing money back
+    private static readonly JobSummary[] UpiPaidRest =
+    [
+        Upi(Job("S9KE", "Notes part 2.pdf", 14, 1, false, true, null, 1400, JobStatus.AwaitingApproval, 6) with { OrderFiles = 3, OrderTotalPaise = 7400 }, PaymentStatus.Paid),
+        Upi(Job("S9KE", "Notes part 3.pdf", 25, 2, false, false, null, 5000, JobStatus.AwaitingApproval, 6) with { OrderFiles = 3, OrderTotalPaise = 7400 }, PaymentStatus.Paid),
+    ];
+    private static readonly JobSummary UN1 = Upi(Job("P6WB", "Workshop manual.pdf", 40, 1, false, true, null, 4000, JobStatus.NeedsAttention, 12, 1), PaymentStatus.Paid);
+    private static readonly JobSummary UF1 = Upi(Job("Z2CN", "Seminar handout.pdf", 6, 5, false, true, null, 3000, JobStatus.Failed, 14, 1), PaymentStatus.Paid);
+    private static readonly JobSummary[] UpiDone =
+    [
+        Upi(Job("E7WA", "Admit card.pdf", 1, 2, false, false, null, 400, JobStatus.Completed, 20, 1), PaymentStatus.Paid),
+        UF1,
+        Upi(Job("U5ZP", "Poster draft.pdf", 1, 10, true, false, null, 10000, JobStatus.Rejected, 40), PaymentStatus.Paid, RefundStatus.Failed),
+        Upi(Job("X8RT", "Lab manual unit 2.pdf", 12, 1, false, true, null, 1250, JobStatus.Failed, 95, 1), PaymentStatus.Paid, RefundStatus.Failed),
+        Upi(Job("C3DF", "Old notes.pdf", 30, 1, false, true, null, 3000, JobStatus.Rejected, 120), PaymentStatus.Pending),
+        Job("K7QA", "Hall ticket.pdf", 1, 2, false, false, null, 400, JobStatus.Completed, 150, 1),
+    ];
+
     private static AgentState State(bool online, params JobSummary[] jobs) =>
         new(online, false, new QueueSnapshot(Shop.ShopCode, Shop.ShopName, jobs, Now, Now), null, online ? null : "No connection to AutoPrint. Retrying…", online ? Now : Now.AddMinutes(-7));
 
@@ -159,6 +187,13 @@ internal static partial class SelfTest
             ("36-finished-paid-failed-print-again", () => MainWith(w => w.Demo(Shop, State(true, [.. PaidDone]), Fine, finishedTab: true, confirm: PF1.JobId))),
             ("37-paid-approved-waits-for-a-printer", () => MainWith(w => w.Demo(Shop, State(true, PA1), null), printer: null)),
             ("38-preview-paid",() => new PreviewWindow(PW1, null, null, null, TestPage.Build("AutoPrint preview self-test", "Made-up page. No customer document is used."))),
+            ("39-upi-customer-says-paid", () => MainWith(w => w.Demo(Shop, State(true, [UW1, PW1, W1]), Fine))),
+            ("40-upi-order-customer-says-paid", () => MainWith(w => w.Demo(Shop, State(true, [.. UpiOrder]), Fine))),
+            ("41-upi-order-files-shown", () => MainWith(w => w.Demo(Shop, State(true, [.. UpiOrder]), Fine, openOrder: "D4MV"))),
+            ("42-upi-paid-file-reject-asks-first", () => MainWith(w => w.Demo(Shop, State(true, [.. UpiPaidRest]), Fine, openOrder: "S9KE", confirmReject: UpiPaidRest[1].JobId.ToString()))),
+            ("43-upi-paid-needs-attention-and-reject-all", () => MainWith(w => w.Demo(Shop, State(true, [UN1, .. UpiPaidRest]), Fine, confirmReject: "o:S9KE"))),
+            ("44-finished-upi-return-money", () => MainWith(w => w.Demo(Shop, State(true, [.. UpiDone]), Fine, finishedTab: true))),
+            ("45-preview-customer-says-paid",() => new PreviewWindow(UW1, null, null, null, TestPage.Build("AutoPrint preview self-test", "Made-up page. No customer document is used."))),
             ("16-preview",() => new PreviewWindow(W2, null, null, null, TestPage.Build("AutoPrint preview self-test", "Made-up page. No customer document is used."))),
         };
         foreach (var (name, make) in scenes)

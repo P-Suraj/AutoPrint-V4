@@ -125,6 +125,9 @@ export const shopApi = {
   settings: (key: string) => call(() => client.GET("/v1/shop/settings", { params: { header: { "x-shop-key": key } } })),
   saveSettings: (key: string, body: Schemas["ShopSettingsUpdate"]) =>
     call(() => client.POST("/v1/shop/settings", { params: { header: { "x-shop-key": key } }, body })),
+  // The shop's own UPI ID, typed once (or changed). That is the whole set-up for being paid by UPI; the answer is the full settings.
+  setUpi: (key: string, body: Schemas["ShopUpiSetup"]) =>
+    call(() => client.POST("/v1/shop/payments/upi", { params: { header: { "x-shop-key": key } }, body })),
 };
 export { shopKey };
 
