@@ -195,3 +195,5 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 - The whole Python suite again ran very slowly once (30 minutes) with nothing failing; do not start it while agents or the demo are using the local PostgreSQL.
 - `run_local_demo.py` kills its child processes itself on Ctrl+C; when it is stopped from outside, check ports 8000, 5173 and 8100 and drop the database `v4_local_demo`.
 - FinFlow's pay page fades in over 0.28 s: a screenshot taken at once looks washed out. It is not a contrast fault.
+
+**Update, 8 October (mobile app):** the founder asked for a customer app for Google Play, plan only for now (H-16). The plan is `Mobile app/MOBILE_APP_PLAN.md`. Do not write app code until he has answered its section 7 (folder, name and package id, whether his Play account is personal or organisation, which decides Google's 12-testers-for-14-days rule). The app needs no server change to work; before a store release the website needs a privacy policy page and `/.well-known/assetlinks.json`, which means a website deploy (H-11: only on his word).

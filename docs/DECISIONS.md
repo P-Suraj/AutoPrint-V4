@@ -166,3 +166,11 @@ Design decisions taken by the model under H-15. The founder can overrule any of 
 | G-35 | Migration 0023 was edited in place for the rails instead of adding 0024. Allowed by the rule (it has never been applied to the live database; it exists only on the local payments branch) and it keeps one file that says how payments work | Taken by the model, 2026-10-08 |
 
 **Not known, and it decides whether this works in a real shop:** whether Google Pay, PhonePe and Paytm open from a "Pay with a UPI app" link for the pilot shop's kind of UPI ID (apps restrict payments started from a link for some UPI IDs), and whether they show the note "AutoPrint 36YZ" to the shopkeeper. It can only be found out on real phones with the shop's real UPI ID. The QR code on the pay page, and paying at the counter, are the fallbacks.
+
+## A customer app for phones (founder, 8 October 2026)
+
+| ID | Subject | Status |
+|---|---|---|
+| H-16 | Build a basic mobile app for customers that can be published on Google Play (the founder has a Play developer account), and on the App Store later. In the AutoPrint-V4 folder, in a folder named `Mobile app`. All customer features; it should "feel magical", with a good UI that runs smoothly; built so that it passes Google's checks easily. The most efficient technology is the model's choice. **For now the architecture and plan only, as one file** | DECIDED by the founder 2026-10-08. Plan written: `Mobile app/MOBILE_APP_PLAN.md`. No code |
+| G-36 | What the plan proposes: React Native with Expo in TypeScript (one codebase for both stores, reuses the website's server contract and price logic); no server change needed; no account, no payment code in the app, one permission (camera, for scanning a shop sign); what it adds over the website is "Share to AutoPrint" from other apps, scanning the shop's sign, and later a "print is ready" notification | Proposed by the model, 2026-10-08. Waiting for the founder's answers to the plan's section 7 |
+| G-37 | The plan recommends the code live in `apps/mobile`, not in `Mobile app`, because a space in the path is a known cause of build failures in phone tool chains (not checked for the current Expo version). The plan file itself is in `Mobile app` as asked | Proposed by the model, 2026-10-08. The founder decides |
