@@ -126,3 +126,19 @@ The app is in `apps\mobile`. It runs inside the free **Expo Go** app; nothing is
 5. Ctrl+C in the first window stops the demo and puts the app back on its default server.
 
 Write down for each UPI app you try (Google Pay, PhonePe, Paytm): did it open; did it accept the payment; did it return to AutoPrint by itself; what the AutoPrint screen said afterwards. That list is what the next session needs.
+
+## 13. The phone app as an installable APK (set up 8 October 2026; no build has been made yet)
+
+This PC cannot build an Android app itself (no Android build tools, and it is short of memory). The APK is built free on Expo's servers under the founder's own Expo account. **The build uploads the repository's tracked files to Expo.** `apps\mobile\eas.json` holds the two build kinds: `preview` (an APK to install by hand) and `production` (the bundle for Google Play, later).
+
+1. Once: make a free account at https://expo.dev.
+2. PowerShell:
+   ```
+   cd F:\Projects\AutoPrint-V4\apps\mobile
+   npx eas-cli login
+   npx eas-cli build --platform android --profile preview
+   ```
+   The first time it asks to create a project for the app and to make a signing key: answer yes to both (Expo keeps the key). It takes roughly 10 to 20 minutes and ends with a link and a QR code.
+3. Open the link on the phone, download the APK, and allow the browser to install apps when Android asks.
+
+What this APK does: it talks to the **live site**, so it shows "pay at the counter" (payments are not deployed) and an order sent from it is a real order. Use shop code `TST001`. To try payment by UPI, use Expo Go with the local demo (section 12, B): an installed APK cannot reach a server on this PC, because Android blocks plain `http` in installed apps.

@@ -216,3 +216,5 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 - For browser pictures of the app: `npx expo export --platform web --output-dir <own folder>`; `EXPO_PUBLIC_API_URL` on the command line is NOT picked up (only `.env.local` is), so a screenshot script must block or rewrite the live address; the phone's secure store does not exist on web, so an order screen needs its key seeded another way.
 - Test files must not live under `app/` (every file there becomes a screen): screen tests are in `src/<area>/`.
 - Agents sharing one scratch folder overwrote each other's pictures once: give each its own folder name.
+
+**Update, 8 October (APK):** the founder asked for an APK to install. This PC cannot build one (no Android SDK). `apps/mobile/eas.json` is written; the build runs on Expo's servers after he logs in himself (`docs/RUNBOOK.md` section 13). Nobody was logged in to Expo on this PC, so **no build has been made**. The `preview` APK talks to the live site only.
