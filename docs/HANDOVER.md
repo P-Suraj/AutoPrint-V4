@@ -197,3 +197,22 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 - FinFlow's pay page fades in over 0.28 s: a screenshot taken at once looks washed out. It is not a contrast fault.
 
 **Update, 8 October (mobile app):** the founder asked for a customer app for Google Play, plan only for now (H-16). The plan is `Mobile app/MOBILE_APP_PLAN.md`. Do not write app code until he has answered its section 7 (folder, name and package id, whether his Play account is personal or organisation, which decides Google's 12-testers-for-14-days rule). The app needs no server change to work; before a store release the website needs a privacy policy page and `/.well-known/assetlinks.json`, which means a website deploy (H-11: only on his word).
+
+## THE PHONE APP, 8 October 2026: read this before touching `apps/mobile`
+
+- **What it is:** the customer app (H-16 to H-18), Expo SDK 57, React Native, TypeScript, in `apps/mobile`. Plan: `Mobile app/MOBILE_APP_PLAN.md`. Rules for screens and the building blocks: `apps/mobile/README.md`. Evidence: `docs/IMPLEMENTATION_STATUS.md`, "Customer app for phones: build".
+- **State:** all customer screens are built (home, scan, shop and send, order and payment). 393 tests pass, the typecheck is clean, the screens were looked at as browser pictures. **It has never run on a phone.** Local only, on branch `wip/2026-10-07-payments`.
+- **Payment in the app:** "Pay by UPI" opens the UPI app from the app and reads its answer (Android's UPI hand-off, through `expo-intent-launcher`); success makes the app say "I have paid" to FinFlow for the customer. That answer is from the customer's own phone, so the shopkeeper still confirms (G-30, G-39). Nobody knows yet what real UPI apps hand back.
+
+### Next steps, in order
+1. **Founder: run it on his phone** (`docs/RUNBOOK.md` section 12, A first, then B) and report what breaks. Expect the first faults in: the file picker and upload (never run for real), the keyboard over the pinned price bar, and the UPI hand-off.
+2. **Model: fix what the phone shows.** The one place to adjust for UPI apps' answers is `apps/mobile/src/pay/upiResponse.ts`.
+3. **Founder decisions still open:** whether his Play account is personal or organisation (Google's 12 testers for 14 days rule); the name and package id (`com.autoprint.customer` is only a default until the first upload); G-30 and G-39 (the shopkeeper's approval is the proof of payment).
+4. **Towards the store, only when he says:** an Expo account and `eas.json` for a cloud build; remove `app/gallery.tsx`; privacy policy page and `/.well-known/assetlinks.json` on the website (a website deploy, H-11); the Play listing and data safety form (plan section 6); a closed test.
+5. Later: "Share to AutoPrint" (needs a development build, not Expo Go), notifications, iPhone.
+
+### Working notes from this session
+- Memory on this PC is tight: the system stopped a running demo by itself. Do not run the demo, the Python suite and several agents' builds at once. Agents were told to run tests `--runInBand`, once, at the end.
+- For browser pictures of the app: `npx expo export --platform web --output-dir <own folder>`; `EXPO_PUBLIC_API_URL` on the command line is NOT picked up (only `.env.local` is), so a screenshot script must block or rewrite the live address; the phone's secure store does not exist on web, so an order screen needs its key seeded another way.
+- Test files must not live under `app/` (every file there becomes a screen): screen tests are in `src/<area>/`.
+- Agents sharing one scratch folder overwrote each other's pictures once: give each its own folder name.

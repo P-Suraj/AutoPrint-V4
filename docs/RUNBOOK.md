@@ -107,3 +107,22 @@ Nothing here touches the live site, the live database or the installed Windows a
 6. A self-check with no clicking: `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py check` (three orders through every step, prints PASS).
 
 **To try the pay page on a real phone** (the test that matters): the phone must reach this PC, which the demo does not set up (it listens on 127.0.0.1 only). Ask a model session to add a "phone" mode when you want to do this; it needs the PC's Wi-Fi address in three settings.
+
+## 12. The phone app: running it on your own Android phone (built 8 October 2026; never yet run on a phone)
+
+The app is in `apps\mobile`. It runs inside the free **Expo Go** app; nothing is installed on the phone except Expo Go.
+
+**A. Against the live site (pay at the counter only; nothing local needed)**
+1. Phone: install "Expo Go" from Google Play. Phone and PC on the same Wi-Fi.
+2. PC, PowerShell: `cd F:\Projects\AutoPrint-V4\apps\mobile` then `npx expo start`.
+3. In Expo Go press "Scan QR code" and scan the code shown in the PowerShell window. If it cannot connect: Ctrl+C, then `npx expo start --tunnel`.
+4. In the app type `TST001`. An order sent this way is a real order on the live test shop.
+
+**B. With payment by UPI (everything local)**
+1. PC, PowerShell: `cd F:\Projects\AutoPrint-V4` then `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py phone`. To be paid on your own UPI ID (so that the name is yours and a real payment can be tried): `... run_local_demo.py phone yourname@bank "Your Name"`. **With a real UPI ID, paying moves real money to it.** Windows may ask whether to allow Python and Node on private networks: allow.
+2. A NEW PowerShell window: `cd F:\Projects\AutoPrint-V4\apps\mobile` then `npx expo start --clear`. Scan the QR code with Expo Go.
+3. In the app type `DEM001`, choose a PDF, "See exact price", "Send to shop", "Pay by UPI". Your UPI app should open with the amount filled in.
+4. The shopkeeper's side is the Windows app test copy (section 11, step 5) with `$env:AUTOPRINT_API_URL = "http://127.0.0.1:8000"`, on this PC.
+5. Ctrl+C in the first window stops the demo and puts the app back on its default server.
+
+Write down for each UPI app you try (Google Pay, PhonePe, Paytm): did it open; did it accept the payment; did it return to AutoPrint by itself; what the AutoPrint screen said afterwards. That list is what the next session needs.

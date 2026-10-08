@@ -6,7 +6,11 @@ made-up UPI ID the way a shopkeeper would on the dashboard, and switches online 
 The live site, the live database and the installed Windows app are never touched.
 
   apps\\api\\.venv\\Scripts\\python.exe scripts\\run_local_demo.py          start everything and wait (Ctrl+C stops it)
-  apps\\api\\.venv\\Scripts\\python.exe scripts\\run_local_demo.py check    no waiting: two orders through every step, then stop
+  apps\\api\\.venv\\Scripts\\python.exe scripts\\run_local_demo.py check    no waiting: three orders through every step, then stop
+  apps\\api\\.venv\\Scripts\\python.exe scripts\\run_local_demo.py phone [UPI_ID "NAME"]
+                                                                          the same, reachable from a phone on the same Wi-Fi, for the
+                                                                          phone app (apps\\mobile, Expo Go). With a UPI ID of your own
+                                                                          the shop is paid there: REAL money moves if you pay.
 
 The UPI ID is made up (demo.printshop@upi): the "Pay with a UPI app" button and the QR code are real, but do NOT pay,
 the money would go nowhere useful. Press "I have paid" to carry on.
@@ -37,6 +41,7 @@ import pdfs  # noqa: E402
 PY = sys.executable
 API_PORT, WEB_PORT, FF_PORT = 8000, 5173, 8100
 API, WEB, FF = f"http://127.0.0.1:{API_PORT}", f"http://127.0.0.1:{WEB_PORT}", f"http://127.0.0.1:{FF_PORT}"
+MOBILE_ENV = ROOT / "apps" / "mobile" / ".env.local"          # git-ignored; tells the phone app which server to use
 NPX = shutil.which("npx") or "npx"
 SHOP = "DEM001"
 DB_NAME = "v4_local_demo"
@@ -56,6 +61,18 @@ def wait_port(port: int, name: str, seconds: int = 90) -> None:
         except OSError:
             time.sleep(0.5)
     raise SystemExit(f"{name} did not start on port {port}")
+
+
+def wifi_address() -> str:
+    """This PC's address on the local network (what a phone on the same Wi-Fi must use). Nothing is sent."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        return s.getsockname()[0]
+    except OSError:
+        raise SystemExit("This PC does not seem to be on a network. Connect it to the same Wi-Fi as the phone first.")
+    finally:
+        s.close()
 
 
 def ok(r: httpx.Response) -> httpx.Response:
@@ -190,8 +207,15 @@ def check(http: httpx.Client, database_url: str, ff_key: str) -> None:
 
 def main() -> int:
     arg = sys.argv[1] if len(sys.argv) > 1 else "run"
-    if arg not in {"run", "check"}:
+    if arg not in {"run", "check", "phone"}:
         raise SystemExit(__doc__)
+    phone = arg == "phone"
+    upi_id, payee = (sys.argv[2], sys.argv[3]) if phone and len(sys.argv) >= 4 else (UPI_ID, PAYEE)
+    # In phone mode every address a phone is given (uploads, the pay page, the way back) is this PC's Wi-Fi address,
+    # and the three services listen on the network instead of on this PC only. Only for a trial on a trusted Wi-Fi.
+    host = wifi_address() if phone else "127.0.0.1"
+    bind = "0.0.0.0" if phone else "127.0.0.1"
+    api_out, web_out, ff_out = f"http://{host}:{API_PORT}", f"http://{host}:{WEB_PORT}", f"http://{host}:{FF_PORT}"
     if not (FINFLOW / "scripts" / "run_local.py").exists():
         raise SystemExit(f"FinFlow V2 was not found at {FINFLOW}")
     for port in (API_PORT, WEB_PORT, FF_PORT):
@@ -204,11 +228,12 @@ def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="ap_demo_"))
     token, ff_key, ff_secret = secrets.token_hex(24), secrets.token_hex(24), secrets.token_hex(24)
     ff_env = dict(os.environ, FINFLOW_SERVICE_KEY=ff_key, FINFLOW_SIGNING_SECRET=ff_secret, FINFLOW_ENVIRONMENT="sandbox",
-                  FINFLOW_PORT=str(FF_PORT), FINFLOW_PUBLIC_BASE_URL=FF,
+                  FINFLOW_PORT=str(FF_PORT), FINFLOW_PUBLIC_BASE_URL=ff_out, FINFLOW_HOST=bind,
                   FINFLOW_AUTOPRINT_WEBHOOK_URL=f"{API}/v1/webhooks/finflow")
     env = dict(os.environ, AUTOPRINT_V4_DATABASE_URL=url, AUTOPRINT_V4_STORAGE_BACKEND="local",
                AUTOPRINT_V4_LOCAL_STORAGE_DIR=str(tmp / "files"), AUTOPRINT_V4_SIGNING_KEY=secrets.token_hex(32),
-               AUTOPRINT_V4_PUBLIC_BASE_URL=WEB, AUTOPRINT_V4_WEB_BASE_URL=WEB,      # everything through the website's address
+               # the website reaches the API through its own address; a phone app is given the API's address itself
+               AUTOPRINT_V4_PUBLIC_BASE_URL=api_out if phone else WEB, AUTOPRINT_V4_WEB_BASE_URL=web_out,
                AUTOPRINT_V4_FINFLOW_BACKEND="http", AUTOPRINT_V4_FINFLOW_URL=FF, AUTOPRINT_V4_FINFLOW_SERVICE_KEY=ff_key,
                AUTOPRINT_V4_FINFLOW_WEBHOOK_SECRET=ff_secret, AUTOPRINT_V4_FINFLOW_ENVIRONMENT="sandbox",
                AUTOPRINT_V4_MAINTENANCE_TOKEN=token, AUTOPRINT_V4_ENVIRONMENT="development")
@@ -216,16 +241,16 @@ def main() -> int:
     try:
         procs.append(subprocess.Popen([str(FINFLOW / ".venv" / "Scripts" / "python.exe"), "scripts/run_local.py"], cwd=FINFLOW,
                                       env=ff_env, stdout=subprocess.DEVNULL))
-        procs.append(subprocess.Popen([PY, "-m", "uvicorn", "app.asgi:app", "--port", str(API_PORT), "--log-level", "warning"],
+        procs.append(subprocess.Popen([PY, "-m", "uvicorn", "app.asgi:app", "--host", bind, "--port", str(API_PORT), "--log-level", "warning"],
                                       cwd=ROOT / "apps" / "api", env=env))
-        procs.append(subprocess.Popen([NPX, "vite", "--port", str(WEB_PORT), "--strictPort", "--host", "127.0.0.1"],
+        procs.append(subprocess.Popen([NPX, "vite", "--port", str(WEB_PORT), "--strictPort", "--host", bind],
                                       cwd=ROOT / "apps" / "web", env=env, shell=os.name == "nt", stdout=subprocess.DEVNULL))
         wait_port(FF_PORT, "FinFlow V2"); wait_port(API_PORT, "API"); wait_port(WEB_PORT, "website")
         with httpx.Client(timeout=30) as http:
             founder(http, token, "shop", {"code": SHOP, "name": "Demo Print Shop", "rules": RULES})
             key = founder(http, token, "shop-login", {"shop_code": SHOP, "label": "local-demo"})["key"]
             # what the shopkeeper does on the dashboard: type the UPI ID, then switch online payments on
-            saved = ok(http.post(f"{API}/v1/shop/payments/upi", headers={"X-Shop-Key": key}, json={"upi_id": UPI_ID, "payee_name": PAYEE})).json()
+            saved = ok(http.post(f"{API}/v1/shop/payments/upi", headers={"X-Shop-Key": key}, json={"upi_id": upi_id, "payee_name": payee})).json()
             assert saved["payments_available"] and saved["payment_rail"] == "upi_direct" and not saved["auto_available"], saved
             on = ok(http.post(f"{API}/v1/shop/settings", headers={"X-Shop-Key": key}, json={"online_payments": True})).json()
             assert on["online_payments"] is True, on
@@ -236,10 +261,20 @@ def main() -> int:
         note = ROOT / "dist" / "LOCAL_DEMO.txt"
         note.parent.mkdir(exist_ok=True)
         note.write_text(f"Local demo only. This link stops working when the demo is stopped.\n{WEB}/shop#key={key}\n", encoding="utf-8")
+        if phone:
+            MOBILE_ENV.write_text(f"EXPO_PUBLIC_API_URL={api_out}\n", encoding="utf-8")
         print(json.dumps({
-            "customer_page": f"{WEB}/s/{SHOP}",
+            "customer_page": f"{web_out}/s/{SHOP}",
             "shopkeeper_dashboard_link_is_in": str(note),
-            "upi_id_is_made_up": f"{UPI_ID}: do not really pay; press 'I have paid'",
+            "shop_upi_id": (f"{upi_id}: made up, do not really pay" if upi_id == UPI_ID
+                            else f"{upi_id}: REAL. Paying sends real money to this UPI ID"),
+            **({"phone_app": [
+                "In a NEW PowerShell window:",
+                "cd F:\\Projects\\AutoPrint-V4\\apps\\mobile",
+                "npx expo start --clear",
+                "then scan the QR code it shows with the Expo Go app; in the app type the shop code " + SHOP,
+                "If the phone cannot connect: allow Python and Node through Windows Firewall on private networks (ports 8000, 8100, 8081).",
+            ]} if phone else {}),
             "windows_app_test_copy": [
                 '$env:AUTOPRINT_DATA_DIR = "F:\\ap-local-data"',
                 f'$env:AUTOPRINT_API_URL  = "{API}"',
@@ -261,6 +296,8 @@ def main() -> int:
         except Exception:
             pass
         shutil.rmtree(tmp, ignore_errors=True)
+        if phone:
+            MOBILE_ENV.unlink(missing_ok=True)                # the phone app goes back to its default server
 
 
 if __name__ == "__main__":
