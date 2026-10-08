@@ -218,3 +218,5 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 - Agents sharing one scratch folder overwrote each other's pictures once: give each its own folder name.
 
 **Update, 8 October (APK):** the founder asked for an APK to install. This PC cannot build one (no Android SDK). `apps/mobile/eas.json` is written; the build runs on Expo's servers after he logs in himself (`docs/RUNBOOK.md` section 13). Nobody was logged in to Expo on this PC, so **no build has been made**. The `preview` APK talks to the live site only.
+
+**Update, 8 October (Windows app):** the Finished tab now shows one line per order with "View files" (H-19). `dist\AutoPrintSetup-4.0.7.exe` was rebuilt and now contains everything in the 4.0.7 source (UPI screens, this grouping); it is still not released and `dist\AutoPrintSetup.exe` is still 4.0.6. Installing it replaces the founder's installed copy and talks to the live site.

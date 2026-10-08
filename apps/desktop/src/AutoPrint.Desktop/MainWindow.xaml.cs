@@ -45,6 +45,7 @@ public partial class MainWindow : Window
     private string? _confirmReject;                                    // a paid request about to be rejected: its job id, or "o:" + order code for a whole order
     private DateTimeOffset _confirmRejectAt;
     private readonly HashSet<string> _openOrders = new();              // orders whose files are shown one by one ("View files")
+    private readonly HashSet<string> _openFinished = new();            // the same for the Finished list (JobText.OrderKey)
     private string? _notice;
     private DateTimeOffset _noticeAt, _shiftedAt, _pairExpires;
     private bool _pairing, _pairOffline, _toldAboutTray;
@@ -1111,7 +1112,11 @@ public partial class MainWindow : Window
         var rows = jobs.Where(j => query.Length > 0 ? JobText.Matches(j, query) : !JobText.IsActive(j.Status))
                        .OrderByDescending(j => j.CreatedAt).Take(60).ToList();
         var now = ServerNow();
-        var sig = query + "|" + now.ToLocalTime().Date.DayOfYear + "|" + string.Join(",", rows.Select(j => $"{j.JobId:N}{(int)j.Status}{_runs.GetValueOrDefault(j.JobId)?.Reason}{j.PaymentStatus}{j.RefundStatus}{j.PaymentRail}"))
+        // the files of one order are one line, opened with "View files", as on the Requests tab
+        var orders = JobText.ByOrder(rows);
+        _openFinished.RemoveWhere(key => !orders.Any(o => o.Count > 1 && JobText.OrderKey(o[0]) == key));
+        var sig = query + "|" + now.ToLocalTime().Date.DayOfYear + "|" + string.Join(",", rows.Select(j => $"{j.JobId:N}{(int)j.Status}{_runs.GetValueOrDefault(j.JobId)?.Reason}{j.PaymentStatus}{j.RefundStatus}{j.PaymentRail}{j.OrderFiles}"))
+            + "|" + string.Join(",", _openFinished.Order())
             // a paid request that did not go through has its own "Print again" in the list: everything that line shows
             + "|" + string.Join(",", rows.Where(JobText.CanPrintAgainBeforeRefund).Select(j => $"{_busy.ContainsKey(j.JobId)}{Offline}{Block(j, _state) ?? Paused()}{_confirmRetry == j.JobId}{_retryStep}{(_queueLook.TryGetValue(j.JobId, out var look) ? look : null)}{_leftByItself.Contains(j.JobId)}"));
         if (sig == _finishedShown) return;                         // a poll that changed nothing rebuilds nothing
@@ -1121,12 +1126,76 @@ public partial class MainWindow : Window
         FinishedNote.Text = rows.Count > 0 ? (query.Length > 0 ? $"Orders that match “{query}”." : "Requests that ended in the last 24 hours, newest first. The time is when the customer sent it.")
             : query.Length > 0 ? $"No order matches “{query}” in the last 24 hours. Check the code with the customer."
             : "Nothing has finished in the last 24 hours.";
-        for (int i = 0; i < rows.Count; i++)
+        for (int i = 0; i < orders.Count; i++)
         {
-            var j = rows[i];
-            var why = j.Status == JobStatus.Failed && _runs.TryGetValue(j.JobId, out var run) ? Words(run).What : null;
-            FinishedRows.Children.Add(FinishedRow(j, now, last: i == rows.Count - 1, why, JobText.CanPrintAgainBeforeRefund(j) ? PrintAgainLine(j) : null));
+            bool last = i == orders.Count - 1;
+            FinishedRows.Children.Add(orders[i].Count == 1 ? FinishedFile(orders[i][0], now, last) : FinishedOrder(orders[i], now, last));
         }
+    }
+
+    private UIElement FinishedFile(JobSummary j, DateTimeOffset now, bool last, bool showCode = true)
+    {
+        var why = j.Status == JobStatus.Failed && _runs.TryGetValue(j.JobId, out var run) ? Words(run).What : null;
+        return FinishedRow(j, now, last, why, JobText.CanPrintAgainBeforeRefund(j) ? PrintAgainLine(j) : null, showCode);
+    }
+
+    /// <summary>Several files of one order that have ended: one line with the code, how many files, what they came to and
+    /// how they ended, and "View files" to see each. An order with a file that can still be printed again is always
+    /// open, so that button is never hidden.</summary>
+    private UIElement FinishedOrder(IReadOnlyList<JobSummary> files, DateTimeOffset now, bool last)
+    {
+        var first = files[0];
+        string key = JobText.OrderKey(first);
+        bool mustShow = files.Any(f => JobText.CanPrintAgainBeforeRefund(f) || _confirmRetry == f.JobId);
+        bool shown = mustShow || _openFinished.Contains(key);
+
+        var g = new Grid { Margin = new Thickness(0, 12, 0, 12) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
+        g.ColumnDefinitions.Add(new ColumnDefinition());
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 64 });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(176) });
+        var code = Ui.T(first.OrderShortCode, "OrderCode"); code.FontSize = 20; code.VerticalAlignment = VerticalAlignment.Center;
+        g.Children.Add(code);
+
+        var mid = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var name = Ui.T(JobText.FilesLine(files)); name.FontWeight = FontWeights.SemiBold;
+        mid.Children.Add(name);
+        var when = Ui.T($"{JobText.When(first.CreatedAt, now)}   ·   {JobText.Plural(files.Sum(JobText.Sides), "side", "sides")}", "Soft");
+        when.TextWrapping = TextWrapping.NoWrap; when.TextTrimming = TextTrimming.CharacterEllipsis;
+        mid.Children.Add(when);
+        Grid.SetColumn(mid, 1); g.Children.Add(mid);
+
+        var amount = Ui.T(JobText.Money(files.Sum(f => f.AmountPaise))); amount.FontSize = 17; amount.FontWeight = FontWeights.SemiBold; amount.HorizontalAlignment = HorizontalAlignment.Right;
+        var money = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+        money.Children.Add(amount);
+        if (files.All(f => JobText.IsPaid(f) && f.RefundStatus is null)) { var paid = Ui.T(JobText.PaidShort(first), "Soft", "Ok"); paid.HorizontalAlignment = HorizontalAlignment.Right; paid.TextWrapping = TextWrapping.NoWrap; money.Children.Add(paid); }
+        Grid.SetColumn(money, 2); g.Children.Add(money);
+
+        var colour = files.All(f => f.Status == JobStatus.Completed) ? "Ok" : files.Any(f => f.Status == JobStatus.Failed) ? "Err" : "Muted";
+        var state = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        state.Children.Add(new System.Windows.Shapes.Ellipse { Width = 8, Height = 8, Fill = Ui.Brush(colour), Margin = new Thickness(0, 1, 7, 0), VerticalAlignment = VerticalAlignment.Center });
+        state.Children.Add(Ui.T(JobText.OrderState(files), "Body", colour));
+        var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        right.Children.Add(state);
+        if (!mustShow)
+        {
+            var view = Ui.B(shown ? "Hide files" : "View files"); view.HorizontalAlignment = HorizontalAlignment.Right; view.Margin = new Thickness(0, 6, 0, 0);
+            view.Click += (_, _) => { if (!_openFinished.Remove(key)) _openFinished.Add(key); _finishedShown = ""; RenderFinished(); };
+            right.Children.Add(view);
+        }
+        Grid.SetColumn(right, 3); g.Children.Add(right);
+
+        var all = new StackPanel(); all.Children.Add(g);
+        if (shown)
+            foreach (var f in files) all.Children.Add(FinishedFile(f, now, last: true, showCode: false));
+        else if (JobText.OwedLine(files) is { } owes)
+        {
+            // closed, and money is owed back for one of its files: that must be seen without opening it
+            var words = Ui.T(owes, "Body", "Err"); words.FontWeight = FontWeights.SemiBold;
+            all.Children.Add(new Border { Background = Ui.Brush("ErrSoft"), BorderBrush = Ui.Brush("ErrLine"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 4, 10, 5), Margin = new Thickness(92, -6, 0, 12), HorizontalAlignment = HorizontalAlignment.Left, Child = words });
+        }
+        return new Border { BorderBrush = Ui.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, last ? 0 : 1), Child = all };
     }
 
     /// <summary>Under a paid request that did not go through: the money is held for an hour so it can be printed again.
@@ -1151,15 +1220,16 @@ public partial class MainWindow : Window
         return row;
     }
 
-    private static UIElement FinishedRow(JobSummary j, DateTimeOffset now, bool last, string? why = null, UIElement? below = null)
+    private static UIElement FinishedRow(JobSummary j, DateTimeOffset now, bool last, string? why = null, UIElement? below = null, bool showCode = true)
     {
-        var g = new Grid { Margin = new Thickness(0, 12, 0, 12) };
+        // a file shown under its order's line: the code is on that line already, and the rows sit closer together
+        var g = new Grid { Margin = showCode ? new Thickness(0, 12, 0, 12) : new Thickness(0, 2, 0, 10) };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 64 });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(176) });
         var code = Ui.T(j.OrderShortCode, "OrderCode"); code.FontSize = 20; code.VerticalAlignment = VerticalAlignment.Center;
-        g.Children.Add(code);
+        if (showCode) g.Children.Add(code);
 
         var mid = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         var name = Ui.T(j.DocumentName); name.FontWeight = FontWeights.SemiBold; name.TextWrapping = TextWrapping.NoWrap; name.TextTrimming = TextTrimming.CharacterEllipsis; name.ToolTip = j.DocumentName;
@@ -1223,9 +1293,10 @@ public partial class MainWindow : Window
             : "No internet" + (_state.LastPollAt is { } last ? $". Last contact {last.ToLocalTime():h:mm tt}" : ""));
 
     // ---------------------------------------------------------------- for the UI self-test (fake data only)
-    internal void Demo(DeviceCredentials creds, AgentState state, Health? health, bool finishedTab = false, string search = "", Guid? confirm = null, string? notice = null, Guid? stillQueued = null, bool removeFailed = false, string? openOrder = null, string? confirmReject = null, params RunResult[] runs)
+    internal void Demo(DeviceCredentials creds, AgentState state, Health? health, bool finishedTab = false, string search = "", Guid? confirm = null, string? notice = null, Guid? stillQueued = null, bool removeFailed = false, string? openOrder = null, string? confirmReject = null, string? openFinished = null, params RunResult[] runs)
     {
         _confirmReject = confirmReject;
+        if (openFinished is not null) _openFinished.Add(openFinished);
         _state = state; _health = health; _confirmRetry = confirm; _notice = notice; _noticeAt = Clock();
         if (openOrder is not null) _openOrders.Add(openOrder);
         _retryStep = removeFailed ? RetryStep.RemoveFailed : RetryStep.Confirm;

@@ -76,6 +76,13 @@ internal static partial class SelfTest
         Job("G5LT", "Cover page.pdf", 1, 1, true, false, null, 1000, JobStatus.AwaitingApproval, 1) with { OrderFiles = 3, OrderTotalPaise = 7400 },
         Job("G5LT", "Question bank.pdf", 25, 2, false, false, null, 5000, JobStatus.AwaitingApproval, 1) with { OrderFiles = 3, OrderTotalPaise = 7400 },
     ];
+    // the same order after it ended: one line on the Finished tab, opened with "View files"
+    private static readonly JobSummary[] ManyDone =
+    [
+        Job("G5LT", "Unit 1 notes.pdf", 14, 1, false, true, null, 1400, JobStatus.Completed, 40, 1) with { OrderFiles = 3, OrderTotalPaise = 7400 },
+        Job("G5LT", "Cover page.pdf", 1, 1, true, false, null, 1000, JobStatus.Rejected, 40) with { OrderFiles = 3, OrderTotalPaise = 7400 },
+        Job("G5LT", "Question bank - all units with answers and previous year papers.pdf", 25, 2, false, false, null, 5000, JobStatus.Completed, 40, 1) with { OrderFiles = 3, OrderTotalPaise = 7400 },
+    ];
     private static readonly JobSummary P1 =Job("B4HN", "Resume.pdf", 2, 3, false, false, null, 1200, JobStatus.Printing, 4, 1);
     private static readonly JobSummary A1 = Job("C9WL", "Assignment 4.pdf", 6, 1, false, true, null, 600, JobStatus.Approved, 3);
     private static readonly JobSummary N1 = Job("F3ZE", "Project report.pdf", 30, 1, false, true, null, 3000, JobStatus.NeedsAttention, 11, 1);
@@ -194,6 +201,8 @@ internal static partial class SelfTest
             ("43-upi-paid-needs-attention-and-reject-all", () => MainWith(w => w.Demo(Shop, State(true, [UN1, .. UpiPaidRest]), Fine, confirmReject: "o:S9KE"))),
             ("44-finished-upi-return-money", () => MainWith(w => w.Demo(Shop, State(true, [.. UpiDone]), Fine, finishedTab: true))),
             ("45-preview-customer-says-paid",() => new PreviewWindow(UW1, null, null, null, TestPage.Build("AutoPrint preview self-test", "Made-up page. No customer document is used."))),
+            ("46-finished-order-as-one-line", () => MainWith(w => w.Demo(Shop, State(true, [Done[0], .. ManyDone, .. Done[1..]]), Fine, finishedTab: true))),
+            ("47-finished-order-files-shown", () => MainWith(w => w.Demo(Shop, State(true, [Done[0], .. ManyDone, .. Done[1..]]), Fine, finishedTab: true, openFinished: JobText.OrderKey(ManyDone[0])))),
             ("16-preview",() => new PreviewWindow(W2, null, null, null, TestPage.Build("AutoPrint preview self-test", "Made-up page. No customer document is used."))),
         };
         foreach (var (name, make) in scenes)

@@ -88,6 +88,43 @@ public static class JobText
     public static (string Files, string? Total)? OrderLine(JobSummary j) => j.OrderFiles <= 1 ? null
         : ($"One of {j.OrderFiles} files in this order", j.OrderTotalPaise is { } paise ? $"Order total {Money(paise)}" : null);
 
+    // ---------------------------------------------------------------- finished requests, one line per order
+    /// <summary>The Finished list shows the files of one order together, like the Requests list does. An order's 4-character
+    /// code is used again once the order has ended, so the code alone does not say which order a file belongs to: the files of
+    /// one order were all sent at the same instant, and that instant is part of the key. The order of the rows is kept (the
+    /// group stands where its first file stood). A one-file order is a group of one.</summary>
+    public static IReadOnlyList<IReadOnlyList<JobSummary>> ByOrder(IEnumerable<JobSummary> rows)
+    {
+        var groups = new List<IReadOnlyList<JobSummary>>();
+        var open = new Dictionary<string, List<JobSummary>>();
+        foreach (var j in rows)
+        {
+            if (j.OrderFiles <= 1) { groups.Add([j]); continue; }
+            if (!open.TryGetValue(OrderKey(j), out var g)) { g = []; open[OrderKey(j)] = g; groups.Add(g); }
+            g.Add(j);
+        }
+        return groups;
+    }
+
+    public static string OrderKey(JobSummary j) => $"{j.OrderShortCode}|{j.CreatedAt.UtcTicks}";
+
+    /// <summary>"3 files", or "2 of 3 files" while the order's other files are still waiting or printing.</summary>
+    public static string FilesLine(IReadOnlyList<JobSummary> files) =>
+        files.Count >= files[0].OrderFiles ? Plural(files.Count, "file", "files") : $"{files.Count} of {files[0].OrderFiles} files";
+
+    /// <summary>One line for how an order's files ended. All the same: that state. Otherwise the commonest one with its
+    /// count ("2 of 3 sent to printer"); "View files" shows each.</summary>
+    public static string OrderState(IReadOnlyList<JobSummary> files)
+    {
+        var top = files.GroupBy(f => f.Status).OrderByDescending(g => g.Count()).First();
+        var words = State(top.Key);
+        return top.Count() == files.Count ? words : $"{top.Count()} of {files.Count} {char.ToLowerInvariant(words[0])}{words[1..]}";
+    }
+
+    /// <summary>What the shop owes back for the files of one order (paid to its own UPI ID), or null.</summary>
+    public static string? OwedLine(IReadOnlyList<JobSummary> files) =>
+        files.Where(OwesMoney).Sum(f => f.AmountPaise) is > 0 and var paise ? $"Return {Money(paise)} to the customer" : null;
+
     // ---------------------------------------------------------------- online payment
     /// <summary>The order of this request was paid online: nothing is collected at the counter. Anything else
     /// (not required, or a server that does not say) is collected at the counter as before.</summary>
