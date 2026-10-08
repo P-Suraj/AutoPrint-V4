@@ -70,7 +70,7 @@ Both commands are tested locally against a scratch database (7 Oct 2026). **Not 
   3. Open the dashboard and press the button once to see that the download starts.
   The repository is public, so anyone with the link can download the installer; it holds no secrets (a shop is connected afterwards with the code on the dashboard).
 
-## 10. Online payments: trying them on this PC (built 7 October 2026; NOT live)
+## 10. (Replaced by section 11 on 8 October 2026.) The first payments demo, with a pretend payment service
 
 Nothing here touches the live site, the live database or the installed Windows app. No real money: the payment page is a test page.
 
@@ -88,3 +88,22 @@ Nothing here touches the live site, the live database or the installed Windows a
 6. A quick self-check with no clicking: `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py check` (sends, pays, cancels, checks the refund, prints PASS).
 
 When payments go live one day (not now): apply migrations 0022 and 0023, set the `AUTOPRINT_V4_FINFLOW_*` variables on the host, link the shop's account with `scripts\ap_remote.py payments CODE --link ID`, and the shopkeeper switches it on. Until an account is linked a shop cannot switch it on, and with the backend `off` (the default) the API refuses to.
+
+## 11. Paying by UPI: trying it on this PC (built 8 October 2026; NOT live)
+
+Nothing here touches the live site, the live database or the installed Windows app. The demo shop's UPI ID is made up (`demo.printshop@upi`): **do not really pay**, press "I have paid".
+
+1. Start the local database if it is not running (`docs/HANDOVER.md` section 6).
+2. `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py`. It starts FinFlow V2 (`F:\Projects\finflow-V2`, port 8100), the AutoPrint API (8000) and the website (5173), prints the customer page address (`http://127.0.0.1:5173/s/DEM001`) and writes the shopkeeper's dashboard link to `dist\LOCAL_DEMO.txt`. Leave the window open; Ctrl+C stops everything.
+3. Shopkeeper's set-up: open the link from `dist\LOCAL_DEMO.txt`, "Prices and shop details", "Get paid by UPI". Press "Change" and type your OWN UPI ID to see the real thing: the QR code under "Check that this UPI ID is yours" should show your name when you scan it with your phone.
+4. Customer: open the customer page, choose a PDF, send, press "Pay by UPI". On the pay page look at the button and the QR code, then press "I have paid".
+5. Shopkeeper's side needs the Windows app as a test copy (its own data folder, never the installed one), in a NEW PowerShell window:
+   ```
+   $env:AUTOPRINT_DATA_DIR = "F:\ap-local-data"
+   $env:AUTOPRINT_API_URL  = "http://127.0.0.1:8000"
+   & "C:\Program Files\dotnet\dotnet.exe" run --project F:\Projects\AutoPrint-V4\apps\desktop\src\AutoPrint.Desktop
+   ```
+   Type the code it shows into the dashboard ("Connect a computer"). It asks for a printer of its own: **a real printer means real paper**; choose "Microsoft Print to PDF" to try without paper. The request appears as "CUSTOMER SAYS PAID". The scratch database is new on every start of the demo, so delete `F:\ap-local-data` and connect again after restarting it.
+6. A self-check with no clicking: `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py check` (three orders through every step, prints PASS).
+
+**To try the pay page on a real phone** (the test that matters): the phone must reach this PC, which the demo does not set up (it listens on 127.0.0.1 only). Ask a model session to add a "phone" mode when you want to do this; it needs the PC's Wi-Fi address in three settings.

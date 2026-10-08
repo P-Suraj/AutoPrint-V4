@@ -170,3 +170,28 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 **Update, 7 October night (payments 4):** the GitHub secret `AUTOPRINT_MAINTENANCE_TOKEN` is added and a hand-started `maintenance` run was green (founder's word). The scheduled cleanup no longer depends on a shop computer being on. Remove this item from the lists above.
 
 **Update, 7 October night (payments 5): FinFlow V2.** The founder asked for FinFlow to be redesigned from scratch (H-13). The plan is `F:\Projects\finflow-V2\FINFLOW_V2_PLAN.md` (a plain folder, no code, no git repository yet). It replaces step 5 of the payments list above: the blocker for real payments is now "build FinFlow V2 to that plan", not "fix V1's gaps". Do not write FinFlow V2 code until the founder has answered the plan's section 13. Things the plan found that matter for AutoPrint: Razorpay requires a payment link to stay open at least 15 minutes, so AutoPrint's time to pay should become 20 minutes; a failed attempt will not end a payment (no `payment.failed` message, `payment.expired` or `payment.voided` instead); a refund can fail when the shop's Razorpay balance is too low; real shops must connect through Razorpay's partner OAuth (G-28).
+
+## UPI PAYMENTS AND FINFLOW V2, 8 October 2026: read this before touching payments
+
+**Still local only (H-11). Nothing below is pushed, deployed or applied to the live database.**
+
+- **What was decided:** UPI first and a very easy set-up for the shopkeeper (H-15). The model's design (G-29 to G-35): the shopkeeper types his UPI ID once; the customer pays that UPI ID from a UPI app on FinFlow's pay page and presses "I have paid"; the shopkeeper sees "customer says paid", checks his own UPI app and approves; **his approval is the confirmation**. No printing by itself on this rail; money owed back is returned by the shopkeeper by hand. The automatically confirmed flow built on 7 October is kept as a second rail (`verified`) for a future gateway. **The founder has not yet confirmed G-30** (it changes the second half of P-4 for this rail).
+- **Where things are:**
+  - AutoPrint: branch `wip/2026-10-07-payments` (local). Migrations 0022 and 0023 (0023 was edited in place on 8 October; it has never been applied live).
+  - FinFlow V2: `F:\Projects\finflow-V2`, its own local git repository, no remote. `SPEC.md` is what it does; `FINFLOW_V2_PLAN.md` is the wider plan including the gateway rail; `README.md` says how to run it.
+  - FinFlow V1 (`F:\Projects\finflow`): untouched, no longer the plan.
+- **Evidence:** `docs/IMPLEMENTATION_STATUS.md`, section "UPI first: pay the shop's own UPI ID, shopkeeper confirms" and the sub-sections after it. Try it: `docs/RUNBOOK.md` section 11.
+
+### Next steps, in order
+1. **Founder: the real-phone test.** Everything depends on whether Google Pay, PhonePe and Paytm open from the pay page's button for a real shop UPI ID and show the note. Needs a "phone" mode in the demo (a model session adds it: the PC's Wi-Fi address in FinFlow's public address, AutoPrint's web address and Vite's host) and the founder's own UPI ID, paying himself Rs 1.
+2. **Founder: confirm or overrule** G-30 (the shopkeeper's approval is the proof of payment), G-31 (no AUTO with a UPI ID), G-32 (money owed back is returned by hand), and whether saving the UPI ID should also switch payments on.
+3. **Model, when asked:** try the Windows app test copy against the demo (the "customer says paid" card, approve, reject, "Return Rs X"); rebuild the 4.0.7 installer (the one in `dist` predates the UPI work); the open gaps in the status file (retry of the confirm call, FinFlow's catch-up routes, the forgotten "I have paid").
+4. **Before any shop uses it:** somewhere for FinFlow V2 to run (a second free Vercel project and database, as planned), then deploy AutoPrint's branch, `migrate` (0022, 0023), set the `AUTOPRINT_V4_FINFLOW_*` variables. Only on the founder's word.
+5. **Later, only if a shop wants printing by itself:** the gateway rail (Razorpay partner application is the founder's to make; H-14).
+
+### Working notes from this session
+- Five agents in two rounds, each with its own folder, worked without clashes because the lead wrote the specification (`SPEC.md`) and the database and contract first.
+- Editing a migration in place is allowed only while it has never been applied live (G-35). 0021 and earlier are applied live and frozen.
+- The whole Python suite again ran very slowly once (30 minutes) with nothing failing; do not start it while agents or the demo are using the local PostgreSQL.
+- `run_local_demo.py` kills its child processes itself on Ctrl+C; when it is stopped from outside, check ports 8000, 5173 and 8100 and drop the database `v4_local_demo`.
+- FinFlow's pay page fades in over 0.28 s: a screenshot taken at once looks washed out. It is not a contrast fault.
