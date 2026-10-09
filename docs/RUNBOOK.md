@@ -9,6 +9,8 @@ The database port is blocked from the founder PC, so these tools go through the 
 2. Create the shopkeeper link: `PY scripts/ap_remote.py shop-link ABC123 --label owner`. It prints a private link once; hand it over in person.
 3. The customer link is `https://autoprint-v4.vercel.app/s/ABC123`. Print the counter QR for it. The shopkeeper can print the counter sign from their dashboard ("Print your counter sign"), or open `https://autoprint-v4.vercel.app/poster/ABC123`. **Not yet checked:** scanning the printed sign with a real phone.
 
+**Several pilot shops at once (written 9 October 2026; not yet run live):** `apps\api\.venv\Scripts\python.exe scripts\make_pilot_shops.py` creates `PLT001` to `PLT005` ("Pilot Shop 1" to "Pilot Shop 5") with the test shop's prices and one private link each. The links are written to `dist\PILOT_SHOP_LINKS.txt` (git-ignored) and are not shown on the screen; open that file yourself and never paste it into a chat. Other codes or prices: `--prefix UNI --count 3 --rates rates.json`. A code that already exists is left alone, so running it twice is safe. Each shopkeeper sets the real name and prices on the dashboard; you can also `rename PLT001 "Real name"`.
+
 ## 2. Install at the shop (target under 15 minutes; not yet timed on a clean PC)
 1. Copy `dist\AutoPrintSetup-<version>.exe` to the shop PC. Verify its SHA-256 matches `AutoPrintSetup-<version>.exe.sha256.txt`.
 2. Run it. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway** (the file is not signed yet). Keep "Start AutoPrint when I sign in" ticked.
