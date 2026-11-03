@@ -707,3 +707,11 @@ The founder asked for five shops' private links for a pilot (H-21, G-43).
 - **NOT verified:** anything live. The model's session is refused every call that carries the maintenance token, so **the five shops and links do not exist yet**. Whether `PLT001` to `PLT005` are free on the live database is not known (a taken code is skipped and reported).
 - **This writes to the live database** (five new shops, five price lists, five logins). It does not change the site's code or any existing shop, but the founder's rule H-11 (leave the live system alone while the authorities look at it) is his to weigh; he asked for the links himself.
 - **Left open:** the new shops have online payments off and no UPI ID (payments are not deployed). The pilot shops' Windows app is the released 4.0.6 unless he publishes 4.0.7. A link cannot be read back later: if the file is lost, make a new one with `ap_remote.py shop-link CODE` and revoke the old one with `revoke-link CODE --label owner`.
+
+## 3 November 2026: live site disabled by Vercel (maintenance workflow failing)
+
+- **Symptom:** GitHub emails "maintenance: All jobs have failed" (runs at 00:35 and 07:04 IST on 3 Nov, each failing in 3 to 4 seconds).
+- **Cause, checked by the model on 3 Nov with `curl`:** every URL on `https://autoprint-v4.vercel.app` (`/`, `/health`, `/v1/health`, `POST /v1/internal/maintenance`) answers **HTTP 402 "Payment required", `DEPLOYMENT_DISABLED`**. Vercel has switched the whole deployment off; the workflow fails because `test "$code" = "200"` fails. The workflow and the token are not at fault.
+- **So the live site is down for customers, shopkeepers and the shop app**, not only the cleanup job. Orders cannot be placed; files due for deletion are not being deleted while it is off.
+- **Not verified (the model cannot see the Vercel or GitHub dashboards):** why Vercel disabled it. On the Hobby plan this usually means a usage limit was passed (function invocations, CPU, bandwidth) or a billing/fair-use flag. When it started is not known; the first failed run in the founder's email is 00:35 on 3 Nov.
+- **Nothing was changed on the live system** (pilot review rule: no deploy without the founder).
