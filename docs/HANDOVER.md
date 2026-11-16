@@ -8,7 +8,7 @@ A customer sends a PDF from a phone (no account); the shopkeeper approves it in 
 | Thing | Where |
 |---|---|
 | Code | `F:\Projects\AutoPrint-V4`, GitHub `P-Suraj/AutoPrint-V4`, branch `main` (see `git log` for the latest commit) |
-| Live site | https://autoprint-v4.vercel.app (Vercel project `autoprint-v4`, region Mumbai; pushes to `main` deploy automatically) |
+| Live site | https://auto-print-v4.vercel.app since 16 Nov 2026 (new Vercel account `psuraj1947-8773`, team `Belivers`/`belivers1`, project `auto-print-v4`, id `prj_9H27Ty7bmziPzkOWMHdaWvA093Lc`; imported from GitHub `main`). The old project `autoprint-v4.vercel.app` is on the paused old account (`zodiacsuraj-5177`). Shop app, mobile app, maintenance workflow and founder scripts still point at the old address. |
 | Database and file storage | Supabase project `qgiutwhmqidnkcwbeuls` (Mumbai), schema `ap` |
 | Test shop | `TST001` ("AutoPrint Test Shop"): customer page `/s/TST001`; shopkeeper link is in `dist\SHOP_LINK.txt` (git-ignored) |
 | Windows app | `apps/desktop`; installer `dist\AutoPrintSetup-4.0.0.exe` (git-ignored; rebuild with `apps\desktop\installer\build.ps1`) |
