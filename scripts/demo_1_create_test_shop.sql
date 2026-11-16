@@ -1,5 +1,5 @@
 -- AutoPrint V4 demo, step 1 of 3: create a TEST shop with prices and a test "shopkeeper" device.
--- Paste into Supabase > SQL Editor and Run, ONCE. Then open https://autoprint-v4.vercel.app/s/TST001
+-- Paste into Supabase > SQL Editor and Run, ONCE. Then open https://auto-print-v4.vercel.app/s/TST001
 -- Prices: black & white 2 rupees a side (1.20 double-sided), colour 10 rupees (8 double-sided).
 -- The test device cannot log in anywhere; it only lets step 2 and 3 act as the shopkeeper.
 

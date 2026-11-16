@@ -47,7 +47,8 @@ public sealed class DpapiCredentialStore(string path) : ICredentialStore
             // a file that decrypts but is incomplete is as useless as a corrupt one
             if (c is null || c.DeviceId == Guid.Empty || string.IsNullOrEmpty(c.DeviceSecret) || string.IsNullOrEmpty(c.ShopCode)
                 || !Uri.TryCreate(c.ApiBaseUrl, UriKind.Absolute, out _)) return null;
-            return c with { ShopName = string.IsNullOrEmpty(c.ShopName) ? c.ShopCode : c.ShopName };
+            // a PC paired before the server moved (16 Nov 2026) keeps its connection: only the address changes
+            return c with { ShopName = string.IsNullOrEmpty(c.ShopName) ? c.ShopCode : c.ShopName, ApiBaseUrl = ApiHost.Migrate(c.ApiBaseUrl) };
         }
         catch (CryptographicException) { return null; }      // different Windows user or corrupt file: enrol again
         catch (JsonException) { return null; }

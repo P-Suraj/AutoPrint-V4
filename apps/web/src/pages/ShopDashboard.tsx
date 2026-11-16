@@ -9,10 +9,12 @@ import { Icon, Segmented, TopBar, timeAgo } from "../ui";
 import "../shop-settings.css";
 
 const KEY = "ap_shop_key";
-// The same limit the server uses when it tells customers a shop is offline (agent_online_seconds, 45 by default):
+// The same limit the server uses when it tells customers a shop is offline (agent_online_seconds, 420 by default):
 // the shopkeeper and the customer must not be told different things about the same computer.
-const ONLINE_WITHIN_MS = 45_000;
-const REFRESH_MS = 10_000;
+const ONLINE_WITHIN_MS = 420_000;
+// Computers check in every few minutes (to save the free server allowance), so refreshing more often shows nothing new.
+// Hidden tabs do not refresh at all.
+const REFRESH_MS = 30_000;
 // The newest installer of the Windows app. The founder publishes each build as a GitHub release with this file name.
 const INSTALLER_URL: string = import.meta.env.VITE_INSTALLER_URL ?? "https://github.com/P-Suraj/AutoPrint-V4/releases/latest/download/AutoPrintSetup.exe";
 

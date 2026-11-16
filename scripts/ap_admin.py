@@ -141,7 +141,7 @@ def main(argv=None) -> int:
         elif args.cmd == "issue-shop-link":
             key = issue_shop_link(conn, args.shop, args.label)
             print("Private dashboard link (shown once; anyone with it can manage this shop, so hand it over in person or by a private chat):")
-            print(f"  https://autoprint-v4.vercel.app/shop#key={key}")
+            print(f"  https://auto-print-v4.vercel.app/shop#key={key}")
         elif args.cmd == "show-pairing":
             r = show_pairing(conn, args.code)
             if r["result"] != "ok":

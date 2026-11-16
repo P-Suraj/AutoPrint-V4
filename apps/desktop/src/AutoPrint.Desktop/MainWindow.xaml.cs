@@ -227,7 +227,7 @@ public partial class MainWindow : Window
             : new PrintOrchestrator(api, new SumatraEngine(SumatraPath), queue, journal, new HttpDownloader(App.Http),
                 new OrchestratorOptions(Path.Combine(Settings.Dir, "work"), _settings.PrinterFor), App.Log);
         _waitingJobs = new WaitingJobs(journal, queue, App.Log);
-        var agent = new AgentService(api, orchestrator, log: App.Log);
+        var agent = new AgentService(api, orchestrator, log: App.Log, wake: new RealtimeWake(App.Log));   // listens for new orders; see RealtimeWake
         agent.StateChanged += s => Dispatcher.BeginInvoke(() => { if (ReferenceEquals(agent, _agent)) OnState(s); });
         _api = api; _agent = agent; _creds = creds;
         ShowQueue(creds);

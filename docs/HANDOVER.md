@@ -134,3 +134,16 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 **Update, 7 October night (3):** the 4.0.6 source is merged into `main` and pushed (founder said "deploy"). It changes only the Windows app; the website code is the same. Still to do by the founder: publish release `v4.0.6` with `dist\AutoPrintSetup.exe`, then steps 4 and 5 above.
 
 **Update, 7 October night (4):** migration **0021** (files deleted when their job is done, decision H-9) is written and tested on branch `wip/2026-10-07-delete-when-done`, not deployed. To put it live: say "deploy" (merge and push), then `PY scripts\ap_remote.py migrate`, then `status`. After that, send a test print and look at the `print-documents` bucket a minute or two later: the file should be gone. Also still to do: add the GitHub secret `AUTOPRINT_MAINTENANCE_TOKEN` so files are cleaned up even when no shop computer is on.
+
+## NEW HOST AND LOW-CPU SHOP APP, 16 November 2026: read this first
+
+- The live site is **`https://auto-print-v4.vercel.app`** on a new Vercel account (team `belivers1`, project `auto-print-v4`); the old account (`autoprint-v4.vercel.app`) is paused. The Vercel CLI on this PC is logged in to the new account; if `vercel whoami` says "Not authorized", look for a stale `currentTeam` in `%APPDATA%\xdg.data\com.vercel.cli\config.json`.
+- Branch `wip/2026-11-16-new-host-low-cpu` (from `main`): wake signals through Supabase Realtime, shop app 4.0.8 checking in every 5 minutes, migration 0022, new address everywhere. Evidence: `docs/IMPLEMENTATION_STATUS.md`, section "16 November 2026". Decisions H-22, G-44.
+- The payments work stays on `wip/2026-10-07-payments`, not deployed. Before it is ever merged: renumber its 0022 and 0023 to 0023 and 0024, bump its Windows app above 4.0.8.
+
+### Next steps, in order
+1. Model: merge the branch into `main` and push (the site deploys by itself from GitHub), then check `/health` and that the poll returns `wake`.
+2. Founder: `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate`, then the same with `status` (applies 0022). Until then each 5-minute check-in is logged as "was away".
+3. Founder: paste the Supabase **publishable** key (Project Settings > API Keys, starts `sb_publishable_`); the model adds it to `.env`, runs `scripts\set_vercel_env.py --keep-maintenance-token` and redeploys. Without it the app checks in every minute (no wake signals), and email sign-in stays off.
+4. Founder: install `dist\AutoPrintSetup-4.0.8.exe` and send a PDF to `/s/TST001` (steps in `docs/TEST_THE_WINDOWS_APP.md`, "What is new in 4.0.8"). Publish GitHub release `v4.0.8` with `dist\AutoPrintSetup.exe` when happy.
+5. Founder: after a few days, read the new account's Usage page (Fluid Active CPU) and report it.

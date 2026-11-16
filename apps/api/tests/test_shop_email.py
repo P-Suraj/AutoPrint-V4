@@ -46,7 +46,7 @@ def test_email_sign_in_gives_a_shop_key_only_for_registered_addresses(settings, 
         assert r.status_code == 202 and r.json() == {"status": "sent_if_registered"} and fake.sent == []
         # a registered address (any letter case): the mail goes out with a link back to the dashboard
         r = c.post("/v1/shop/email/start", json={"email": "owner@example.com"})
-        assert r.status_code == 202 and fake.sent == [("owner@example.com", "https://autoprint-v4.vercel.app/shop")]
+        assert r.status_code == 202 and fake.sent == [("owner@example.com", "https://auto-print-v4.vercel.app/shop")]
         # a token the provider does not recognise gets nothing
         assert c.post("/v1/shop/email/finish", json={"access_token": "x" * 40}).status_code == 401
         # a token proving a registered address gets a working key; a proven but unregistered address does not

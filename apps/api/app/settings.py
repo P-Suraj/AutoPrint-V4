@@ -20,14 +20,17 @@ class Settings:
     supabase_url: str = ""
     supabase_secret_key: str = field(default="", repr=False)
     supabase_publishable_key: str = ""             # public by design; used for email sign-in (Supabase Auth)
-    web_base_url: str = "https://autoprint-v4.vercel.app"   # where the sign-in email sends the shopkeeper back to
+    web_base_url: str = "https://auto-print-v4.vercel.app"   # where the sign-in email sends the shopkeeper back to
     storage_bucket: str = "print-documents"
     maintenance_token: str = field(default="", repr=False)
     background_maintenance: bool = True           # False on serverless hosts, where a scheduler calls /v1/internal/maintenance
     max_upload_bytes: int = 26_214_400              # 25 MiB
     upload_url_ttl_seconds: int = 900
     download_url_ttl_seconds: int = 300
-    agent_online_seconds: int = 45
+    # The shop app checks in every 5 minutes when it is listening for wake signals (app/wake.py), every minute
+    # otherwise, so a computer counts as online for 7 minutes after its last check-in. A PC that is switched off
+    # therefore still shows as open for up to 7 minutes; its orders wait for it, they are not lost.
+    agent_online_seconds: int = 420
     maintenance_interval_seconds: int = 60
     environment: str = "development"
     allowed_origins: tuple[str, ...] = ()
@@ -78,7 +81,7 @@ def load_settings(env: dict | None = None) -> Settings:
         supabase_url=e.get("AUTOPRINT_V4_SUPABASE_URL", ""),
         supabase_secret_key=e.get("AUTOPRINT_V4_SUPABASE_SECRET_KEY", ""),
         supabase_publishable_key=e.get("AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY", ""),
-        web_base_url=e.get("AUTOPRINT_V4_WEB_BASE_URL", "https://autoprint-v4.vercel.app").rstrip("/"),
+        web_base_url=e.get("AUTOPRINT_V4_WEB_BASE_URL", "https://auto-print-v4.vercel.app").rstrip("/"),
         storage_bucket=e.get("AUTOPRINT_V4_STORAGE_BUCKET", "print-documents"),
         maintenance_token=e.get("AUTOPRINT_V4_MAINTENANCE_TOKEN", ""),
         background_maintenance=e.get("AUTOPRINT_V4_BACKGROUND_MAINTENANCE", "true").strip().lower() in {"1", "true", "yes"},

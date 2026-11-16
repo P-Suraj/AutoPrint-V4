@@ -32,7 +32,7 @@ from pathlib import Path
 import httpx
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE = "https://autoprint-v4.vercel.app"
+BASE = "https://auto-print-v4.vercel.app"
 HTTP = httpx                        # tests swap this for a test client
 PLACEHOLDER_PAISE = 99900           # the price in scripts/rates.example.json
 
