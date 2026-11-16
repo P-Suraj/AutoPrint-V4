@@ -142,7 +142,7 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 - The payments work stays on `wip/2026-10-07-payments`, not deployed. Before it is ever merged: renumber its 0022 and 0023 to 0023 and 0024, bump its Windows app above 4.0.8.
 
 ### Next steps, in order
-1. Model: merge the branch into `main` and push (the site deploys by itself from GitHub), then check `/health` and that the poll returns `wake`.
+1. Model: merge the branch into `main` and push (the site deploys by itself from GitHub), then check `/health` and that the poll returns `wake`. **16 Nov: the push was refused by Claude Code's permission check, so nothing is merged or deployed.** The founder can do it: `git checkout main`, `git merge --no-ff wip/2026-11-16-new-host-low-cpu`, `git push origin main`, or allow the push for the model.
 2. Founder: `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate`, then the same with `status` (applies 0022). Until then each 5-minute check-in is logged as "was away".
 3. Founder: paste the Supabase **publishable** key (Project Settings > API Keys, starts `sb_publishable_`); the model adds it to `.env`, runs `scripts\set_vercel_env.py --keep-maintenance-token` and redeploys. Without it the app checks in every minute (no wake signals), and email sign-in stays off.
 4. Founder: install `dist\AutoPrintSetup-4.0.8.exe` and send a PDF to `/s/TST001` (steps in `docs/TEST_THE_WINDOWS_APP.md`, "What is new in 4.0.8"). Publish GitHub release `v4.0.8` with `dist\AutoPrintSetup.exe` when happy.
