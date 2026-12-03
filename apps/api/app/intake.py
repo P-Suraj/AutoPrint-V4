@@ -469,9 +469,13 @@ class Intake:
                 self._release_or_raise(channel_id, sender, code)
             return Outcome("duplicate")
         if not code or not sender:
-            self.db.one("SELECT ap.intake_record(%s, %s, 'ignored', 'type_text', NULL)", (channel_id, message_id))
-            log.info("intake ignored type_text")
-            return Outcome("ignored", "type_text")
+            bad = bool(sender and code_candidates(body))  # looked like a code but cannot be used: forget the old shop
+            if bad:
+                self.db.call_scalar("intake_sender_shop_clear", channel_id, sender)
+            reason = "unusable_code" if bad else "type_text"
+            self.db.one("SELECT ap.intake_record(%s, %s, 'ignored', %s, NULL)", (channel_id, message_id, reason))
+            log.info("intake ignored %s", reason)
+            return Outcome("ignored", reason)
         try:
             self.db.call_scalar("intake_sender_shop_set", channel_id, sender, code)
             self.db.one("SELECT ap.intake_record(%s, %s, 'ignored', 'shop_code', NULL)", (channel_id, message_id))
@@ -499,7 +503,12 @@ class Intake:
         progress = _Progress()
         try:
             try:
-                target = msg.shop_code or code or self.current_shop(msg.channel_id, sender)
+                unusable = routed and code is None and bool(code_candidates(msg.note))
+                if unusable and sender:               # a code was meant but cannot be used: never the earlier shop
+                    self.db.call_scalar("intake_sender_shop_clear", msg.channel_id, sender)
+                elif routed and code and sender:      # a code with the file is remembered like a code text (1 hour)
+                    self.db.call_scalar("intake_sender_shop_set", msg.channel_id, sender, code)
+                target = msg.shop_code or code or (None if unusable else self.current_shop(msg.channel_id, sender))
                 if target:
                     self._work(msg, target, note, sender, progress)
                     outcome = Outcome("accepted", order_short_code=progress.short_code)

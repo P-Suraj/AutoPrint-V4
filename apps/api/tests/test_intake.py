@@ -780,18 +780,18 @@ def test_generic_channel_without_a_shop_routes_by_note(client, raw_db, shop):
                (hashlib.sha256(token.encode()).hexdigest(),))
     r = post_generic(client, token, msg_id="g-1", sender_ref="a@example.com", note=f"{shop.code} 2 copies")
     assert r.json()["result"] == "accepted"
-    r = post_generic(client, token, msg_id="g-2", sender_ref="a@example.com", note="no code")
+    r = post_generic(client, token, msg_id="g-2", sender_ref="b@example.com", note="no code")   # b has no shop yet
     assert r.json() == {"result": "held", "reason": "no_code", "order_short_code": None}
     r = post_generic(client, token, msg_id="g-3", note="no code and no sender")
     assert r.json()["result"] == "ignored" and r.json()["reason"] == "no_code"
-    r = post_generic(client, token, msg_id="g-4", sender_ref="a@example.com", note=shop.code)   # releases g-2 too
+    r = post_generic(client, token, msg_id="g-4", sender_ref="b@example.com", note=shop.code)   # releases g-2 too
     assert r.json()["result"] == "accepted" and len(orders_of(raw_db, shop)) == 3
 
 
 def test_intake_list_counts_for_a_routed_channel(wa, wa_settings, routed, graph, raw_db, shop):
     for mid in ("3001", "3002", "3003"):
         graph.files[mid] = pdfs.blank(1)
-    send(wa, notification(routed["pnid"], pdf_message("3001", caption=shop.code)))           # accepted
+    send(wa, notification(routed["pnid"], pdf_message("3001", caption=shop.code, sender="919999000001")))  # accepted (another sender)
     send(wa, notification(routed["pnid"], pdf_message("3002")))                              # held, will expire
     raw_db.run("UPDATE ap.intake_held SET expires_at = now() - interval '1 second' WHERE channel_id = %s", (routed["id"],))
     send(wa, notification(routed["pnid"], pdf_message("3003")))                              # held, then routed
@@ -887,3 +887,82 @@ def test_routed_number_stores_and_logs_no_text_and_no_number(wa, routed, graph, 
     text = "\n".join(r.getMessage() for r in caplog.records)
     for bad in (PHONE, "Asha", "secret caption", "private words", shop.code, routed["pnid"]):
         assert bad not in text, bad
+
+
+# ---------------------------------------------------------------- the founder's five routing cases (3 Dec 2026)
+def _send_pdf(wa, routed, graph, media_id, caption=None):
+    graph.files[media_id] = pdfs.blank(1)
+    msg = pdf_message(media_id, caption=caption)
+    assert send(wa, notification(routed["pnid"], msg)).status_code == 200
+    return msg
+
+
+def _send_text(wa, routed, body):
+    t = text_message(body)
+    assert send(wa, notification(routed["pnid"], t)).status_code == 200
+    return t
+
+
+def test_case1_code_first_then_pdf_without_caption(wa, routed, graph, raw_db, shop):
+    _send_text(wa, routed, shop.code)
+    _send_pdf(wa, routed, graph, "2001")
+    assert len(orders_of(raw_db, shop)) == 1 and held_rows(raw_db, routed["id"]) == []
+
+
+def test_case2_pdf_first_then_code(wa, routed, graph, raw_db, shop):
+    _send_pdf(wa, routed, graph, "2002")
+    assert orders_of(raw_db, shop) == [] and len(held_rows(raw_db, routed["id"])) == 1
+    _send_text(wa, routed, shop.code)
+    assert len(orders_of(raw_db, shop)) == 1 and held_rows(raw_db, routed["id"]) == []
+
+
+@pytest.mark.parametrize("text", [None, "QQQ000"])
+def test_case3_no_code_or_wrong_code_reaches_no_shop(wa, routed, graph, raw_db, shop, text):
+    if text:
+        _send_text(wa, routed, text)
+    _send_pdf(wa, routed, graph, "2003")
+    assert orders_of(raw_db, shop) == [] and len(held_rows(raw_db, routed["id"])) == 1
+
+
+def test_case4_shop_a_then_scan_shop_b(wa, routed, graph, raw_db, shop):
+    b = coded_shop(raw_db)
+    _send_text(wa, routed, shop.code)
+    _send_pdf(wa, routed, graph, "2004")
+    _send_text(wa, routed, b.code)                # the poster QR of shop B pre-types its code
+    _send_pdf(wa, routed, graph, "2005")
+    assert len(orders_of(raw_db, shop)) == 1 and len(orders_of(raw_db, b)) == 1
+
+
+def test_case5_several_pdfs_after_one_code(wa, routed, graph, raw_db, shop):
+    _send_text(wa, routed, shop.code)
+    for i in range(3):
+        _send_pdf(wa, routed, graph, f"201{i}")
+    assert len(orders_of(raw_db, shop)) == 3
+
+
+def test_code_with_the_first_file_carries_to_the_next_files(wa, routed, graph, raw_db, shop):
+    _send_pdf(wa, routed, graph, "2020", caption=f"{shop.code} 2 copies")
+    _send_pdf(wa, routed, graph, "2021")
+    assert len(orders_of(raw_db, shop)) == 2 and held_rows(raw_db, routed["id"]) == []
+
+
+@pytest.mark.parametrize("how", ["typo_text", "typo_caption", "two_codes_caption"])
+def test_an_unusable_code_never_falls_back_to_the_earlier_shop(wa, routed, graph, raw_db, shop, how):
+    b = coded_shop(raw_db)
+    _send_text(wa, routed, shop.code)             # shop A remembered
+    if how == "typo_text":
+        _send_text(wa, routed, "QQQ000")          # meant another shop, mistyped
+        _send_pdf(wa, routed, graph, "2030")
+    elif how == "typo_caption":
+        _send_pdf(wa, routed, graph, "2030", caption="QQQ000")
+    else:
+        _send_pdf(wa, routed, graph, "2030", caption=f"{shop.code} {b.code}")
+    assert orders_of(raw_db, shop) == [] and orders_of(raw_db, b) == []
+    assert len(held_rows(raw_db, routed["id"])) == 1
+
+
+def test_a_code_is_forgotten_after_one_hour(wa, routed, graph, raw_db, shop):
+    _send_text(wa, routed, shop.code)
+    raw_db.run("UPDATE ap.intake_sender_shop SET expires_at = now() - interval '1 second' WHERE channel_id = %s", (routed["id"],))
+    _send_pdf(wa, routed, graph, "2040")
+    assert orders_of(raw_db, shop) == [] and len(held_rows(raw_db, routed["id"])) == 1

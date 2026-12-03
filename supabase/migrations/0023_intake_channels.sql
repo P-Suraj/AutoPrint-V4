@@ -219,6 +219,13 @@ BEGIN
   RETURN true;
 END $$;
 
+-- Forget the sender's current shop: they asked for a shop code that cannot be used (unknown, inactive or two codes), so
+-- their next files must not go to the shop they named before (G-46: never a guessed shop).
+CREATE OR REPLACE FUNCTION ap.intake_sender_shop_clear(p_channel_id uuid, p_sender_hash text) RETURNS boolean LANGUAGE sql AS $$
+  WITH d AS (DELETE FROM ap.intake_sender_shop WHERE channel_id = p_channel_id AND sender_hash = p_sender_hash RETURNING 1)
+  SELECT EXISTS (SELECT 1 FROM d)
+$$;
+
 -- The sender's current shop code, or NULL (none, expired, or the shop no longer takes orders).
 CREATE OR REPLACE FUNCTION ap.intake_sender_shop_get(p_channel_id uuid, p_sender_hash text) RETURNS text LANGUAGE sql STABLE AS $$
   SELECT s.code FROM ap.intake_sender_shop x JOIN ap.shops s ON s.id = x.shop_id

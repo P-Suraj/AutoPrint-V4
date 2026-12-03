@@ -51,3 +51,11 @@ Customers send a PDF to the shop's WhatsApp number and it reaches the shop app a
 - When replies are allowed: Meta does not charge for messages from customers. Since 1 Oct 2026, replies within 24 hours of the customer's message are also charged after 1,000 free per number per month (Meta pricing page, read 3 Dec 2026 by a sub-agent; the model's earlier "free" claim was out of date). Indian accounts move to INR billing by 31 Dec 2026.
 - Meta may require a privacy policy URL before the app can go Live; the site has no privacy page yet.
 - Meta retries a webhook for up to 7 days; a media download link lasts 5 minutes; the media id lasts 7 days.
+
+## Routing rules as built and tested (3 Dec 2026, founder's five cases)
+
+- **Sender identity:** a keyed hash (HMAC-SHA256 with the server's limiter secret) of the sender's number. The full number is never stored; the shop sees only the profile name and last 4 digits.
+- **Memory:** a valid code, sent as a message or written with a file, is remembered for that sender for **1 hour from that code**. Later files do not extend it; a new code replaces it.
+- **Unusable code** (unknown, inactive shop, two codes), sent as a message or with a file: the remembered shop is **forgotten**, and the file is held. Never the earlier shop, never the nearest code.
+- Case tests in `apps/api/tests/test_intake.py`: `test_case1..5_*`, `test_code_with_the_first_file_carries_to_the_next_files`, `test_an_unusable_code_never_falls_back_to_the_earlier_shop`, `test_a_code_is_forgotten_after_one_hour`.
+- **Remaining risk:** a customer who sent shop A's code and, within the hour, sends a file to shop B **without any code and without scanning B's poster** reaches shop A, the shop they named. The shopkeeper at A approves every job, so it does not print by itself, but A sees the file.
