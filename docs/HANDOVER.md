@@ -159,6 +159,8 @@ The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `htt
 
 Founder said to do all pending steps. Tests green after one docstring fix; installer 4.0.8 rebuilt for the original address; payments branch renumbered (0023/0024, app 4.0.9) in worktree `F:\Projects\AutoPrint-V4-payments`. Evidence and open defects: status file, "3 December 2026, evening". Release progress is recorded below this line as it happens.
 
+- Merged locally into `main` as `ebbb524` in worktree `F:\Projects\AutoPrint-V4-main`. **Push refused, 3 Dec: "Invalid username or token"** (Git Credential Manager holds a stale GitHub login; `gh` is not installed). Founder: `git -C F:\Projects\AutoPrint-V4-main push origin main` and sign in when the browser opens. Then, in order: check `/health` and `/health/ready`; `appspi\.venv\Scripts\python.exe scriptsp_remote.py migrate` then `status` (0022); publishable key; install `dist\AutoPrintSetup-4.0.8.exe` and send a test PDF to TST001; GitHub release v4.0.8; Vercel Usage after a few days.
+
 ## NEW HOST AND LOW-CPU SHOP APP, 16 November 2026 (host move reversed on 3 Dec, see above)
 
 - The live site is **`https://auto-print-v4.vercel.app`** on a new Vercel account (team `belivers1`, project `auto-print-v4`); the old account (`autoprint-v4.vercel.app`) is paused. The Vercel CLI on this PC is logged in to the new account; if `vercel whoami` says "Not authorized", look for a stale `currentTeam` in `%APPDATA%\xdg.data\com.vercel.cli\config.json`.
