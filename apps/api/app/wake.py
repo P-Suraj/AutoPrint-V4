@@ -45,7 +45,7 @@ class Waker:
                                   timeout=timeout, transport=transport) if self.enabled else None
 
     def channel(self, shop_code: str) -> Optional[dict]:
-        """What the shop app needs to listen: the websocket address, the public key and its channel."""
+        """What the shop app needs to subscribe: the websocket address, the public key and its channel."""
         if not self.enabled:
             return None
         return {"url": "wss://" + self._url.removeprefix("https://") + "/realtime/v1/websocket",
