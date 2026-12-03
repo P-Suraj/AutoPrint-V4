@@ -36,4 +36,6 @@ Customers send a PDF to the shop's WhatsApp number and it reaches the shop app a
 - The shopkeeper cannot change copies or colour at approval yet; a wrong reading is rejected and sorted out at the counter.
 - Photos and Word files are ignored silently.
 - Meta's webhook time limit for the synchronous download is unmeasured.
-- When replies are allowed: replies within 24 hours of the customer's message are a "service" message (free under Meta's pricing as the model understood it in 2025; check before relying on it).
+- When replies are allowed: Meta does not charge for messages from customers. Since 1 Oct 2026, replies within 24 hours of the customer's message are also charged after 1,000 free per number per month (Meta pricing page, read 3 Dec 2026 by a sub-agent; the model's earlier "free" claim was out of date). Indian accounts move to INR billing by 31 Dec 2026.
+- Meta may require a privacy policy URL before the app can go Live; the site has no privacy page yet.
+- Meta retries a webhook for up to 7 days; a media download link lasts 5 minutes; the media id lasts 7 days.
