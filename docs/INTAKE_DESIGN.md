@@ -1,0 +1,39 @@
+# Orders from WhatsApp and other services (intake connectors)
+
+Status: design, 3 Dec 2026. Decision H-24 (founder), G-45 (model). Built on branch `wip/2026-12-03-whatsapp-intake`; see `docs/IMPLEMENTATION_STATUS.md` for what is built and verified.
+
+## What the founder asked for
+
+Customers send a PDF to the shop's WhatsApp number and it reaches the shop app as a job. **AutoPrint never replies** on WhatsApp for now (founder, 3 Dec: replying is a paid service; customers will be moved to the website/app later). The WhatsApp Business account is not set up yet, so the software must be ready to "plug and play" when it is, and other services must be able to plug in the same way.
+
+## How it works
+
+1. A message arrives at a connector endpoint (WhatsApp Cloud API webhook, or the generic endpoint any other service can call).
+2. The connector checks the sender is genuine (WhatsApp: `X-Hub-Signature-256` with the Meta app secret; generic: the channel's own token), finds the shop from the channel, and records the message id. A message id seen before is answered "ok" and nothing else happens, so a retried webhook never makes a second job.
+3. Only PDFs are accepted. Anything else (text, photos, Word files) is recorded as ignored with a reason and no body; nothing is sent back.
+4. The file is downloaded (WhatsApp: Graph API media URL with the access token), size-limited like a website upload, checked with the same PDF validator, stored in the same storage, and turned into an order with the same database functions as a website order: create order, register and finalize the document, quote, submit. The shop's wake signal is sent.
+5. Settings come from the message caption when it says something simple ("2 copies", "colour", "both sides", "pages 1-5"); otherwise 1 copy, black and white, one side, all pages. Colour asked at a shop without colour becomes black and white. The caption is shown to the shopkeeper verbatim, so a wrong reading is visible.
+6. The job waits for the shopkeeper's approval like every other job. The card shows where it came from ("WhatsApp"), the sender's profile name and the last 4 digits of the number, and the caption. Payment is at the counter.
+
+## Plug and play
+
+- **One table of channels:** each row ties a channel (kind `whatsapp_cloud` or `generic`) to a shop. WhatsApp rows hold the shop's Meta `phone_number_id`; generic rows hold only the hash of their token.
+- **Platform settings (Vercel env, git-ignored `.env`):** `AUTOPRINT_V4_WHATSAPP_APP_SECRET`, `AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN`, `AUTOPRINT_V4_WHATSAPP_VERIFY_TOKEN`. When they are empty the WhatsApp endpoint answers 404 and nothing else changes.
+- **Founder commands:** `scripts/ap_admin.py` gains commands to add a WhatsApp channel to a shop, add a generic channel (prints its token once), list channels and turn one off.
+- **Any other service** (Twilio, Gupshup, an email bot, n8n, Zapier) calls `POST /v1/intake/generic` with header `X-Intake-Token` and a multipart form: `file` (the PDF), `message_id` (its own unique id), optional `sender_name`, `sender_ref` (a phone number or address; only its last 4 characters are kept), `note`.
+
+## Privacy and safety
+
+- The full phone number is never stored. Kept: profile name (cut to 40 characters), last 4 digits, and a keyed hash of the number used only to limit one sender (the same limiter secret as the website).
+- Message bodies are never logged or stored, except the caption (cut to 200 characters), which the shopkeeper needs.
+- Limits: per sender per hour and per shop, like website uploads. A flood of files ends as jobs that expire unapproved.
+- Files follow the existing deletion rules (H-9, G-14).
+
+## Open, for later
+
+- Customers get no confirmation and no pickup code; the shopkeeper identifies them by name and last 4 digits.
+- A job not approved within the approval window expires, and the customer is not told.
+- The shopkeeper cannot change copies or colour at approval yet; a wrong reading is rejected and sorted out at the counter.
+- Photos and Word files are ignored silently.
+- Meta's webhook time limit for the synchronous download is unmeasured.
+- When replies are allowed: replies within 24 hours of the customer's message are a "service" message (free under Meta's pricing as the model understood it in 2025; check before relying on it).
