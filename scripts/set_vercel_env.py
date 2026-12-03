@@ -72,6 +72,8 @@ def main() -> int:
         "AUTOPRINT_V4_ALLOWED_ORIGINS": SITE,
         "AUTOPRINT_V4_BACKGROUND_MAINTENANCE": "false",
     }
+    if env.get("AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"):   # public by design; email sign-in and the shop app's wake signals
+        values["AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"] = env["AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"]
     # The maintenance token must also exist locally (git-ignored .env) so scripts can call the protected
     # endpoints. Generate it once, save it, and reuse it unless a new one is requested.
     token = env.get("AUTOPRINT_V4_MAINTENANCE_TOKEN")
