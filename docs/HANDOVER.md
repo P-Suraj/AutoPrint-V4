@@ -6,7 +6,7 @@ Written so work can resume in a new session with no memory of this one. Read thi
 
 - **Live** (`https://autoprint-v4.vercel.app`, `main`): website, shop app 4.0.8 with wake signals (G-44), migrations 0001-0022, `privacy.html`. Vercel Hobby, Supabase free. GitHub Actions off.
 - **Built, not live:** branch `wip/2026-12-03-whatsapp-intake`: WhatsApp ordering through one AutoPrint number (H-24..H-28, G-45..G-48), migration 0023, shop app 4.0.9. Deploy steps: section "WhatsApp Phase 1 (G-48)" below; **needs the founder's approval**.
-- **Waiting for the founder:** approve the Phase 1 deploy; make a permanent system-user token; decisions in the status file's "code audit" section and in `docs/PREPAID_PRINTS_DESIGN.md` (paid requests).
+- **Waiting for the founder:** approve the Phase 1 deploy; make a permanent system-user token; decisions in the status file's "code audit" section; paid requests (H-29): 8 decisions at the end of `docs/PREPAID_PRINTS_DESIGN.md` (first: may AutoPrint be the Razorpay merchant with Route paying shops directly, which changes P-1; ask Razorpay about Route for a new business).
 - **Other branches:** `wip/2026-10-07-payments` (not deployed; its migrations must become 0024 and 0025 and its app 4.0.10).
 - Sections 1 to 8 below describe the state of 6 Oct 2026 and are kept as history; the dated sections further down are newer. Evidence for everything: `docs/IMPLEMENTATION_STATUS.md`.
 
