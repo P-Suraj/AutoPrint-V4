@@ -44,3 +44,27 @@ The WhatsApp label (source, sender name and last 4 digits, note) is built and un
 4. **Background trigger:** the self-call plus pick-up on each webhook and poll covers normal traffic. A quiet period with a failed item waits for the next event. GitHub Actions (off) or an outside cron would close that gap. Keep Actions off?
 5. **Testing environment:** a preview deploy needs its own database. A second free Supabase project as staging is recommended over touching live data.
 6. Migration numbering: 0023 here; payments moves to 0024 and 0025.
+
+## Phase 2 draft: customer messages (for the founder's approval; NOT in the code yet)
+
+Current texts are in `apps/api/app/intake.py` (constants `TEXT_*`, `FILE_REPLIES`, `draft_summary`). Proposed: shorter, one idea per message, "pay at the counter" said once (in the summary), the page count instead of a long file name, the pickup code's life stated. `*bold*` is WhatsApp bold.
+
+| When | Now | Proposed |
+|---|---|---|
+| Valid shop code | You're printing at *{shop}*. Send your PDF. You can add settings like: 2 copies colour both sides pages 1-5. | *{shop}* ✓ Send your PDF. Tip: add "2 copies colour both sides" with it. |
+| Unknown code | We couldn't find shop {code}. Check the code on the shop's poster (3 letters and 3 numbers). | No shop has code {code}. The code is on the shop's poster, like ABC123. |
+| Two codes | Please send one shop code at a time. … | Please send just one shop code. |
+| "hi", help, anything else, no shop yet | Send the shop code from the poster (like ABC123), then your PDF. | Hi! To print: 1. send the shop code from the poster (like ABC123) 2. send your PDF. That's it. |
+| Other text, shop known | Send your PDF to print at *{shop}*. | Send your PDF for *{shop}*. Type "help" for help. |
+| PDF but no shop | Got your PDF. Which shop? Send the code from the poster (like ABC123). | Got it. Which shop? Send its code (like ABC123). |
+| Not a PDF | We can only print PDF files. Please send your file as a PDF. | Please send a PDF. (Photos: coming soon. Word: "Save as PDF" first.) |
+| Summary (with buttons) | *file* (N pages) / Shop / 2 copies, colour, both sides, all pages / Price: ₹32, pay at the counter | *{shop}* · {N} pages / 2 copies · colour · both sides / *₹32*, pay at the counter / (button row: Confirm · Change · Cancel) |
+| Confirm | Sent to *{shop}*. Your code is *{code}*: show it at the counter. Pay at the counter. | Sent ✓ Your code: *{code}*. Show it at *{shop}* today. |
+| Confirm again | Already sent to *{shop}*. Your code is *{code}*. | Already sent. Your code: *{code}*. |
+| Change | Type your settings, for example: 2 copies colour both sides pages 1-5 | Type what you want, like: 2 copies colour both sides pages 1-5 |
+| After change | Here is what we understood: … | Got it: … (then the summary) |
+| Cancel | Cancelled. Nothing was sent to the shop. | Cancelled. Nothing was sent. |
+| Expired file | That file has expired. Please send it again. | That file expired. Please send it again. |
+| Locked PDF | This PDF is locked with a password. … | This PDF has a password. Please send one without. |
+
+Open for the founder: the pickup code's life. Today an order not approved within 1 hour expires, and a code can be reused after its order ends; "today" is the simple promise if the shop approves within the hour. Emoji (✓): keep or drop?
