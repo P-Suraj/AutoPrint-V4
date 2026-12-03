@@ -155,6 +155,20 @@ The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `htt
 4. If the old project's environment variables were changed on the old account in the meantime, run `apps\api\.venv\Scripts\python.exe scripts\set_vercel_env.py --keep-maintenance-token` after step 2 (it targets the old project again).
 5. Then resume the 16 November steps below (merge and push the low-CPU branch, migrate 0022, publishable key), reading "the site" as `autoprint-v4.vercel.app`. **`dist\AutoPrintSetup-4.0.8.exe` was built with the new address: rebuild it before installing or releasing** (the source is fixed).
 
+## WhatsApp Phase 1 (G-48), 4 Dec 2026: BUILT AND GREEN, NOT DEPLOYED — waiting for the founder's approval
+
+Branch `wip/2026-12-03-whatsapp-intake`; plan `docs/WHATSAPP_PRODUCTION_PLAN.md`; evidence in the status file. All suites green on 22ecaa9: API 447, database 98, desktop 187 (+7 skipped), web 98 + build.
+
+**Deploy steps (only after the founder says so), in order:**
+1. Founder: permanent system-user token (`docs/pilot/WHATSAPP_SETUP.md` step 3), then `powershell -ExecutionPolicy Bypass -File scripts\setup_whatsapp_env.ps1 -TokenOnly`. Check with `apps\api\.venv\Scripts\python.exe scripts\whatsapp_local.py` ("Access token OK"), then Ctrl+C.
+2. Model: `apps\api\.venv\Scripts\python.exe scripts\set_vercel_env.py --keep-maintenance-token` (pushes the four WhatsApp settings; names printed only).
+3. Model: in `F:\Projects\AutoPrint-V4-main`: `git pull`, `git merge --no-ff wip/2026-12-03-whatsapp-intake`, `git push origin main`; wait for Vercel; `/health/ready` 200.
+4. Model: `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate` (0023), then `ap_remote.py intake-add-whatsapp --phone-number-id 1482058641646323 --label "AutoPrint test number"`, then `ap_remote.py status` ("WhatsApp: access token OK").
+5. Founder: Meta > WhatsApp > Configuration > Callback URL `https://autoprint-v4.vercel.app/v1/intake/whatsapp`, same verify token, Verify and save.
+6. Founder's phone test: TST001; a PDF; Change "2 copies colour both sides"; Confirm (job appears in the shop app; with 4.0.9 it shows "WhatsApp", name, last 4 digits, note); a second PDF and Cancel; "hi"; a photo (answer: PDF only).
+7. Shop PCs: install `dist\AutoPrintSetup-4.0.9.exe` over the old version (pairing kept; steps in `docs/TEST_THE_WINDOWS_APP.md`).
+8. Rollback: Vercel dashboard > Deployments > previous one > Instant Rollback; `ap_remote.py intake-disable --channel <id>`; Meta callback removed. 0023 is additive and stays.
+
 ## WhatsApp prototype plan (H-26..H-28), 3 Dec 2026: NOTHING DEPLOYED, waiting for the founder
 
 1. **Privacy page alone:** commit `89784d4` on `main` in worktree `F:\Projects\AutoPrint-V4-main` adds only `apps/web/public/privacy.html` (no WhatsApp code). **PUSHED with the founder's approval, 3 Dec; live and checked (200).** After approval: `git -C ../AutoPrint-V4-main push origin main`, then check `https://autoprint-v4.vercel.app/privacy.html` answers 200 with the page (Vercel serves static files before its rewrites).
