@@ -145,6 +145,8 @@ The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `htt
 - **Checked 3 Dec by `curl`:** `https://autoprint-v4.vercel.app/health` 200, but `/health/ready` 503 `database: failed`, and the same on the new address: the V4 **Supabase project is unreachable again** (most likely paused for inactivity, as on 16 Nov). Not caused by Vercel.
 
 ### Founder's steps, in order
+**Update, 3 Dec, later:** steps 2 and 3 are DONE. The founder ran `vercel link`; `.vercel/repo.json` now links project `autoprint-v4` in team `zodiacsuraj-5177s-projects` (checked by the model). The founder deleted the second project (on his word; the model saw `https://auto-print-v4.vercel.app/health` answer 404). Step 1 (Supabase) is still open: `/health/ready` on the old site is still 503.
+
 1. Restore the V4 Supabase project (Supabase dashboard > the project > Restore). Then `/health/ready` should say `database: ok`.
 2. Point the Vercel CLI on this PC at the old account and project: `vercel logout`, `vercel login` (as zodiacsuraj), then in `F:\Projects\AutoPrint-V4` run `vercel link` and pick the `autoprint-v4` project. Right now `.vercel\project.json` still links the new project `auto-print-v4`.
 3. In the new account (team `belivers1`), delete project `auto-print-v4` (Settings > Advanced > Delete), or at least disconnect its Git repository, so a push to `main` does not deploy twice. Check in GitHub > Settings > Integrations/Applications that only the zodiacsuraj Vercel app is connected, if you want the new account fully gone.
