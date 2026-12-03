@@ -45,14 +45,6 @@ public sealed class ShopApi : IShopApi
         _base = credentials.ApiBaseUrl.TrimEnd('/');   // absolute URLs: the HttpClient is shared with pairing and downloads, so its BaseAddress must stay untouched
     }
 
-    /// <summary>Enrollment happens before credentials exist, so it is static.</summary>
-    public static async Task<EnrollResponse> EnrollAsync(HttpClient http, string baseUrl, string code, string displayName, CancellationToken ct)
-    {
-        using var req = new HttpRequestMessage(HttpMethod.Post, baseUrl.TrimEnd('/') + "/v1/agent/enroll")
-        { Content = JsonContent.Create(new EnrollRequest(code, displayName), options: Wire.Json) };
-        return await SendAsync<EnrollResponse>(http, req, ct);
-    }
-
     private HttpRequestMessage Req(HttpMethod m, string path, object? body = null)
     {
         var r = new HttpRequestMessage(m, _base + "/v1/agent" + path);

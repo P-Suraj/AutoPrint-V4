@@ -72,10 +72,12 @@ describe("order status page", () => {
     getOrder.mockResolvedValue(view("submitted", "approved"));
     open();
     await tick(0);
-    await tick(POLL_MS);                                   // first failure
+    await tick(POLL_MS);                                   // first failure: a blip, nothing said yet
+    expect(screen.queryByText(/Updates are delayed/)).toBeNull();
+    expect(screen.getByText("Waiting for the shop to approve your print.")).toBeTruthy();
+    await tick(POLL_MS * 2);                               // retried after 8 s: second failure in a row
     expect(screen.getByText(/Updates are delayed/)).toBeTruthy();
     expect(screen.getByText("Waiting for the shop to approve your print.")).toBeTruthy();
-    await tick(POLL_MS * 2);                               // retried after 8 s: second failure
     await tick(POLL_MS * 4);                               // retried after 16 s: back
     expect(screen.getByText("Approved. Waiting for the printer.")).toBeTruthy();
     expect(screen.queryByText(/Updates are delayed/)).toBeNull();

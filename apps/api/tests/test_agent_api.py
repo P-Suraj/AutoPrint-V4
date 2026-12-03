@@ -217,6 +217,17 @@ def test_poll_runs_the_sweep_and_retention_at_most_once_a_minute(agent, flow, ra
     assert raw_db.one("SELECT last_sweep_at FROM ap.system_state") == last          # no second sweep within a minute
 
 
+def test_poll_cleans_whatsapp_leftovers_through_the_cheap_check_only_when_it_sweeps(agent, raw_db, monkeypatch):
+    import app.intake as ik
+    calls = []
+    monkeypatch.setattr(ik, "expire_due", lambda db, storage, limit=5: calls.append(limit))
+    raw_db.run("UPDATE ap.system_state SET last_sweep_at = '-infinity'")
+    assert agent.poll().status_code == 200
+    assert calls == [10]                                   # held files and drafts: one query, expiry only when due
+    assert agent.poll().status_code == 200
+    assert calls == [10]                                   # no sweep within a minute, no cleanup
+
+
 def test_poll_with_a_stale_lease_marks_needs_attention(agent, flow, raw_db):
     job = submitted(flow)["jobs"][0]["job_id"]
     agent.post(f"/jobs/{job}/approve"); c = agent.post("/claim").json()

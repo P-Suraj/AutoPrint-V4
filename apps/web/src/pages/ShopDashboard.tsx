@@ -13,8 +13,8 @@ const KEY = "ap_shop_key";
 // the shopkeeper and the customer must not be told different things about the same computer.
 const ONLINE_WITHIN_MS = 420_000;
 // Computers check in every few minutes (to save the free server allowance), so refreshing more often shows nothing new.
-// Hidden tabs do not refresh at all.
-const REFRESH_MS = 30_000;
+// Hidden tabs do not refresh at all, and coming back to the tab refreshes at once.
+const REFRESH_MS = 90_000;
 // The newest installer of the Windows app. The founder publishes each build as a GitHub release with this file name.
 const INSTALLER_URL: string = import.meta.env.VITE_INSTALLER_URL ?? "https://github.com/P-Suraj/AutoPrint-V4/releases/latest/download/AutoPrintSetup.exe";
 
@@ -163,7 +163,7 @@ function Dashboard({ shopKey: key, onSignOut }: { shopKey: string; onSignOut: ()
     setPairError(null); setBusy(true);
     try {
       const r = await shopApi.approve(key, clean);
-      setNote(`Connected: ${r.display_name}. The app on that computer will open in a few seconds.`);
+      setNote(`Connected: ${r.display_name}. The app on that computer will open within half a minute.`);
       setCode(""); await refresh();
     } catch (e) { setPairError(msg(e)); } finally { setBusy(false); }
   }

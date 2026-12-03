@@ -50,18 +50,11 @@ ERR = {400: {"model": s.ErrorResponse}, 401: {"model": s.ErrorResponse}, 404: {"
 
 CAN_CANCEL_JOB_STATES = {"awaiting_approval", "approved"}
 REPORT_STATEMENT_TIMEOUT_MS = 25_000     # founder reports read many rows; still under the host's 30 s request limit
-# Whether shop "s" prints in colour. Read through to_jsonb so the statement also runs on a database without
-# migration 0020 (no such column yet): there every shop prints in colour, as before.
-COLOR_ENABLED = "COALESCE((to_jsonb(s)->>'color_enabled')::boolean, true)"
 
 
 class ApiException(Exception):
     def __init__(self, code: str):
         self.error = CATALOG[code]
-
-
-def not_implemented():
-    raise ApiException("not_implemented")
 
 
 def check(result: dict) -> dict:
@@ -237,7 +230,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         code = shop_code.strip().upper()
         row = db.one(                                         # one round trip: the shop and whether a computer is online
             "SELECT s.name, s.is_active, EXISTS (SELECT 1 FROM ap.devices d WHERE d.shop_id = s.id AND d.status = 'active' "
-            f"AND d.last_seen_at > now() - make_interval(secs => %s)), {COLOR_ENABLED} FROM ap.shops s WHERE s.code = %s",
+            "AND d.last_seen_at > now() - make_interval(secs => %s)), s.color_enabled FROM ap.shops s WHERE s.code = %s",
             (settings.agent_online_seconds, code))
         if row is None:
             raise ApiException("shop_not_found")
@@ -391,14 +384,14 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             "SELECT g.gate, rc.id, rc.version, rc.rules, rc.color_enabled, "
             "(SELECT jsonb_object_agg(d.id::text, d.page_count) FROM ap.documents d "
             "WHERE g.gate = 'ok' AND d.order_id = %s AND d.status = 'validated') "
-            f"FROM g LEFT JOIN LATERAL (SELECT r.id, r.version, r.rules, {COLOR_ENABLED} AS color_enabled FROM ap.rate_cards r "
+            "FROM g LEFT JOIN LATERAL (SELECT r.id, r.version, r.rules, s.color_enabled FROM ap.rate_cards r "
             "JOIN ap.orders o ON o.shop_id = r.shop_id JOIN ap.shops s ON s.id = o.shop_id "
             "WHERE g.gate = 'ok' AND o.id = %s AND r.retired_at IS NULL LIMIT 1) rc ON true",
             (limit_bucket(request, "quote"), sha256_hex(x_order_secret), order_id, order_id, order_id))
         if row is None:                                       # the steps one by one
             limit(request, "quote", 300, 600)
             authorize_order(order_id, x_order_secret)
-            rate = db.one(f"SELECT r.id, r.version, r.rules, {COLOR_ENABLED} FROM ap.rate_cards r "
+            rate = db.one("SELECT r.id, r.version, r.rules, s.color_enabled FROM ap.rate_cards r "
                           "JOIN ap.orders o ON o.shop_id = r.shop_id JOIN ap.shops s ON s.id = o.shop_id "
                           "WHERE o.id = %s AND r.retired_at IS NULL", (order_id,))
             pages = None if rate is None else {str(r[0]): r[1] for r in db.rows(
@@ -448,12 +441,9 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             raise ApiException("order_not_found")             # same answer for "wrong secret" and "no such order"
         check(res)
         waker.send(shop_code)                                 # the shop's computers poll now instead of at their next check-in
-        if "payment_mode" in res:                             # ap.submit_order from migration 0019 answers with the payment
-            pay = (res["payment_mode"], res["payment_status"], res["amount_paise"])
-        else:                                                 # a database without 0019: read the payment, as before
-            pay = db.one("SELECT mode, status, amount_paise FROM ap.payments WHERE order_id = %s", (order_id,))
         return s.SubmitOrderResponse(order_id=order_id, job_ids=res["job_ids"], approval_expires_at=res["expires_at"],
-                                     payment_mode=pay[0], payment_status=pay[1], amount_paise=pay[2])
+                                     payment_mode=res["payment_mode"], payment_status=res["payment_status"],
+                                     amount_paise=res["amount_paise"])       # ap.submit_order answers with the payment (0019)
 
     @customer.post("/orders/{order_id}/cancel", response_model=s.CancelOrderResponse, operation_id="cancelOrder")
     def cancel_order(order_id: UUID, x_order_secret: str = Header(...)):
@@ -512,8 +502,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if res.get("swept"):
             try:
                 delete_due_documents(db, storage, limit=10)   # at most once a minute, a few objects
-                ik.expire_held(db, storage, limit=10)         # held WhatsApp files past their hour (H-25)
-                ik.expire_drafts(db, storage, limit=10, purge=False)   # unconfirmed WhatsApp drafts (H-26)
+                ik.expire_due(db, storage, limit=10)          # held WhatsApp files and drafts past their time (H-25, H-26):
+                                                              # one cheap query, the expiry only when something is due
             except Exception as exc:                          # cleanup is retried later; the shop's queue must still arrive
                 log.error("cleanup after poll failed: %s", type(exc).__name__)
         wake = waker.channel(res["shop_code"])
@@ -739,7 +729,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
 
         def handle() -> bool:
             transient = False
-            log.info("whatsapp webhook: %s", ik.webhook_summary(payload, intake.channel_for_phone_number))
+            log.info("whatsapp webhook: %s", ik.webhook_summary(payload, None))   # each message looks up its channel below
             try:
                 ik.expire_due(db, storage)                # unconfirmed drafts and held files past their time (H-26)
             except Exception as exc:                      # the messages still come first

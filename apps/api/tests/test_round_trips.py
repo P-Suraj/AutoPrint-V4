@@ -7,12 +7,9 @@ taken from the pool per statement). The founder routes that use Database.transac
 The second half checks that doing several steps in one statement changed nothing a caller can see: the same
 refusals in the same order, the same counting by the limiter, and a broken limiter still lets customers through.
 """
-from pathlib import Path
-
 import pytest
 
 from app.db import Database
-from dbtools import MIGRATIONS
 from pdfs import blank as make_pdf
 
 EXPECTED = {"new order": 1, "register document": 1, "quote": 2, "submit": 1}
@@ -48,11 +45,6 @@ def clean_limiter(raw_db):
     raw_db.run("DELETE FROM ap.rate_limits")
     yield
     raw_db.run("DELETE FROM ap.rate_limits")
-
-
-def migration(prefix: str) -> str:
-    (path,) = [m for m in MIGRATIONS if m.name.startswith(prefix)]
-    return Path(path).read_text(encoding="utf-8")
 
 
 def hits(raw_db) -> int:
@@ -98,26 +90,6 @@ def test_refusals_cost_no_more_than_one_round_trip(flow, trips):
         r, n = trips.during(call)
         assert r.status_code == 404 and r.json()["error"]["code"] == "order_not_found"
         assert n == 1
-
-
-def test_submit_works_before_migration_0019_with_one_more_round_trip(flow, trips, raw_db):
-    """The API is deployed before the migration is applied: against the older ap.submit_order (no payment in its
-    answer) the API reads the payment itself, as it always did."""
-    raw_db.conn.cursor().execute(migration("0018_"))      # no parameters: the file holds % signs
-    try:
-        flow.create_order()
-        doc = flow.upload(make_pdf(1))
-        assert flow.finalize(doc).status_code == 200
-        q = flow.quote([{"document_id": doc, "options": OPTS}])
-        s, n = trips.during(lambda: flow.submit(q.json()["quote_id"]))
-        assert s.status_code == 200, s.text
-        assert n == 2
-        assert s.json()["payment_mode"] == "pay_at_counter" and s.json()["payment_status"] == "not_required"
-        assert s.json()["amount_paise"] == q.json()["total_paise"]
-        again, n = trips.during(lambda: flow.submit(q.json()["quote_id"]))
-        assert again.json() == s.json() and n == 2
-    finally:
-        raw_db.conn.cursor().execute(migration("0019_"))
 
 
 # ------------------------------------------------------------------ nothing a caller can see has changed

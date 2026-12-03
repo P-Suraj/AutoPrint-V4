@@ -13,7 +13,7 @@ class ConfigError(RuntimeError):
 @dataclass(frozen=True)
 class Settings:
     database_url: str
-    storage_backend: str = "local"                 # "local" (dev/test) or "supabase" (not wired yet)
+    storage_backend: str = "local"                 # "local" (dev/test) or "supabase" (the live site)
     local_storage_dir: str = ".localstorage"
     public_base_url: str = "http://127.0.0.1:8000"  # used to build signed upload URLs for local storage
     signing_key: str = field(default="", repr=False)

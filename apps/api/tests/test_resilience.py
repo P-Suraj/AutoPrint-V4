@@ -299,8 +299,8 @@ def test_a_damaged_pdf_that_makes_the_reader_give_up_is_refused_cleanly(rig, sho
     """pypdf's LimitReachedError is not one of its PdfReadError types; it used to surface as HTTP 500 with the document
     left in 'pending' for good. The reader is made to raise exactly that error here (no small file that triggers it
     was found), through the whole real route."""
+    import pypdf
     from pypdf.errors import LimitReachedError, PdfReadError
-    from app import pdf_validation
     assert not issubclass(LimitReachedError, PdfReadError)
 
     class GivesUp:
@@ -310,7 +310,7 @@ def test_a_damaged_pdf_that_makes_the_reader_give_up_is_refused_cleanly(rig, sho
     flow = Flow(client, shop)
     flow.create_order()
     doc = flow.upload(pdfs.blank(2))
-    monkeypatch.setattr(pdf_validation, "PdfReader", GivesUp)
+    monkeypatch.setattr(pypdf, "PdfReader", GivesUp)     # app.pdf_validation imports it at call time
     r = flow.finalize(doc)
     assert r.status_code == 422 and err(r) == "pdf_unreadable", r.text
     monkeypatch.undo()
