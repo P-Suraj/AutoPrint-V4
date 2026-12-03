@@ -161,6 +161,8 @@ The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `htt
 - Customers send a PDF to the shop's WhatsApp number; it becomes a job awaiting approval, labelled WhatsApp with name, last 4 digits and caption. AutoPrint never replies (founder: replies cost money). Any other service plugs in through `/v1/intake/generic` with its own token.
 - Migration `0023_intake_channels.sql` is new on this branch. **The payments branch also has a 0023 and 0024**: when payments is merged after this, renumber payments to 0024 and 0025 again.
 
+- **Changed 3 Dec (H-25, G-46): one AutoPrint WhatsApp number for all shops, routed by shop code** (design section "Update 3 Dec 2026" in `docs/INTAKE_DESIGN.md`). Being built by two sub-agents (server routing and held files; poster/shop page WhatsApp QR and the setup guide). Until their results are recorded in the status file, treat the routing as not built.
+
 ### Next steps, in order
 1. Founder: add a contact email to `apps/web/public/privacy.html` and read it.
 2. Founder says when to put it live (no WhatsApp account needed; it stays off until the three settings exist). Model: merge to `main`, push, then `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate` (0023), check `/health/ready`, `/privacy.html`, and that `/v1/intake/whatsapp` answers 404. Optional before WhatsApp: `ap_remote.py intake-add-generic --shop TST001` and send a test PDF with `curl` to prove the path live.
