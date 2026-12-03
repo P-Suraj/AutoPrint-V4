@@ -159,7 +159,7 @@ The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `htt
 
 1. **Privacy page alone:** commit `89784d4` on `main` in worktree `F:\Projects\AutoPrint-V4-main` adds only `apps/web/public/privacy.html` (no WhatsApp code). **Not pushed: needs the founder's approval** (H-28). After approval: `git -C ../AutoPrint-V4-main push origin main`, then check `https://autoprint-v4.vercel.app/privacy.html` answers 200 with the page (Vercel serves static files before its rewrites).
 2. Founder: Meta app > App settings > Basic: Privacy policy URL = that address; then publish the app (Live). Meta: an unpublished app receives only the dashboard's test webhooks.
-3. Founder fills the `.env` settings listed in `scripts/whatsapp_local.py`, installs cloudflared (`winget install --id Cloudflare.cloudflared`), runs `appspi\.venv\Scripts\python.exe scripts\whatsapp_local.py`, pastes the printed callback URL and the verify token into Meta's webhook configuration, subscribes to `messages`. The tunnel address changes every run.
+3. Founder fills the `.env` settings listed in `scripts/whatsapp_local.py`, installs cloudflared (`winget install --id Cloudflare.cloudflared`), runs `apps\api\.venv\Scripts\python.exe scripts\whatsapp_local.py`, pastes the printed callback URL and the verify token into Meta's webhook configuration, subscribes to `messages`. The tunnel address changes every run.
 4. Test from the phone: shop code `TST001`, then a PDF, Confirm / Change / Cancel. Jobs print in the runner's window (no shop app is connected to the local server).
 5. Later, with approval: deploy the WhatsApp branch; then the callback becomes `https://autoprint-v4.vercel.app/v1/intake/whatsapp` (stable).
 
