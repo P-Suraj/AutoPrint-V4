@@ -34,6 +34,15 @@ class Settings:
     maintenance_interval_seconds: int = 60
     environment: str = "development"
     allowed_origins: tuple[str, ...] = ()
+    # WhatsApp Cloud API intake (app/intake.py, docs/INTAKE_DESIGN.md). All three empty (the default): the WhatsApp
+    # routes answer 404 and nothing else changes.
+    whatsapp_app_secret: str = field(default="", repr=False)
+    whatsapp_access_token: str = field(default="", repr=False)
+    whatsapp_verify_token: str = field(default="", repr=False)
+
+    @property
+    def whatsapp_enabled(self) -> bool:
+        return bool(self.whatsapp_app_secret and self.whatsapp_access_token and self.whatsapp_verify_token)
 
     @property
     def limiter_secret(self) -> str:
@@ -87,4 +96,7 @@ def load_settings(env: dict | None = None) -> Settings:
         background_maintenance=e.get("AUTOPRINT_V4_BACKGROUND_MAINTENANCE", "true").strip().lower() in {"1", "true", "yes"},
         environment=e.get("AUTOPRINT_V4_ENVIRONMENT", "development"),
         allowed_origins=_origins(e.get("AUTOPRINT_V4_ALLOWED_ORIGINS", "")),
+        whatsapp_app_secret=e.get("AUTOPRINT_V4_WHATSAPP_APP_SECRET", "").strip(),
+        whatsapp_access_token=e.get("AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN", "").strip(),
+        whatsapp_verify_token=e.get("AUTOPRINT_V4_WHATSAPP_VERIFY_TOKEN", "").strip(),
     ).validate()

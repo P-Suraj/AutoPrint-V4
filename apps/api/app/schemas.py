@@ -312,6 +312,9 @@ class JobSummary(Strict):
     attempt_count: int = Field(description="How many print attempts this job has had; more than 1 means a human retried it")
     order_files: int = Field(default=1, description="How many files the customer sent in this order")
     order_total_paise: Optional[int] = Field(default=None, description="What to collect for the whole order")
+    source: str = Field(default="web", description="Where the order came from: web, whatsapp or intake (another service)")
+    sender_label: Optional[str] = Field(default=None, description="Sender's profile name and the last 4 digits of the number (never the full number)")
+    note: Optional[str] = Field(default=None, description="The sender's message caption, verbatim (at most 200 characters)")
 
 
 class WakeChannel(Strict):
@@ -379,3 +382,12 @@ class JobStatusResponse(Strict):
 
 class OutcomeResponse(Strict):
     job_status: JobStatus
+
+
+class IntakeResult(Strict):
+    """Answer of the generic intake endpoint. accepted: a job now waits for the shopkeeper's approval. duplicate: this
+    message id was seen before; nothing new was made. ignored: not a job (reason says why: file_not_pdf, pdf_unreadable,
+    pdf_encrypted, file_too_large, rate_limited, queue_full, no_rate_card, shop_not_accepting, ...)."""
+    result: str = Field(description="accepted | duplicate | ignored")
+    reason: Optional[str] = None
+    order_short_code: Optional[str] = None

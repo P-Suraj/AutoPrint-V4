@@ -34,6 +34,7 @@ class Storage(Protocol):
     def read(self, key: str, max_bytes: int) -> Optional[bytes]: ...
     def create_download_url(self, key: str) -> str: ...
     def delete(self, key: str) -> None: ...
+    def write(self, key: str, data: bytes) -> None: ...      # server-side upload (intake connectors, app/intake.py)
 
 
 class LocalStorage:
@@ -138,6 +139,13 @@ class SupabaseStorage:
                 if len(data) > max_bytes:       # never buffer more than a little past the declared size
                     break
             return bytes(data[: max_bytes + 1])
+
+    def write(self, key: str, data: bytes) -> None:
+        """Server-side upload of a file the API itself received (WhatsApp and other intake connectors). The key is
+        always new (a fresh uuid), so nothing is overwritten. NOT yet run against the live project."""
+        r = self._http.post(f"{self.base}/object/{self._obj(key)}", content=data,
+                            headers={"Content-Type": "application/pdf", "x-upsert": "false"})
+        r.raise_for_status()
 
     def create_download_url(self, key: str) -> str:
         r = self._http.post(f"{self.base}/object/sign/{self._obj(key)}", json={"expiresIn": self.download_ttl})

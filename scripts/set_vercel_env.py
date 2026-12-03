@@ -74,6 +74,13 @@ def main() -> int:
     }
     if env.get("AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"):   # public by design; email sign-in and the shop app's wake signals
         values["AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"] = env["AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"]
+    # WhatsApp intake (docs/INTAKE_DESIGN.md): sent only when all three are in .env; without them the WhatsApp routes
+    # answer 404. Removing them from .env does not remove them from Vercel (do that in the Vercel dashboard).
+    whatsapp = ["AUTOPRINT_V4_WHATSAPP_APP_SECRET", "AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN", "AUTOPRINT_V4_WHATSAPP_VERIFY_TOKEN"]
+    if all(env.get(n) for n in whatsapp):
+        values.update({n: env[n] for n in whatsapp})
+    elif any(env.get(n) for n in whatsapp):
+        raise SystemExit("set all three AUTOPRINT_V4_WHATSAPP_* values in .env, or none; nothing was pushed to Vercel")
     # The maintenance token must also exist locally (git-ignored .env) so scripts can call the protected
     # endpoints. Generate it once, save it, and reuse it unless a new one is requested.
     token = env.get("AUTOPRINT_V4_MAINTENANCE_TOKEN")
@@ -82,7 +89,7 @@ def main() -> int:
         with (ROOT / ".env").open("a", encoding="utf-8", newline="\n") as f:
             f.write(f"AUTOPRINT_V4_MAINTENANCE_TOKEN={token}\n")
     values["AUTOPRINT_V4_MAINTENANCE_TOKEN"] = token
-    sensitive = {"AUTOPRINT_V4_DATABASE_URL", "AUTOPRINT_V4_SUPABASE_SECRET_KEY", "AUTOPRINT_V4_MAINTENANCE_TOKEN"}
+    sensitive = {"AUTOPRINT_V4_DATABASE_URL", "AUTOPRINT_V4_SUPABASE_SECRET_KEY", "AUTOPRINT_V4_MAINTENANCE_TOKEN", *whatsapp}
 
     for name, value in values.items():
         flags = ["--force", "--yes"] + (["--sensitive"] if name in sensitive else [])

@@ -399,6 +399,44 @@
         "title": "FinalizeDocumentResponse",
         "type": "object"
       },
+      "IntakeResult": {
+        "additionalProperties": false,
+        "description": "Answer of the generic intake endpoint. accepted: a job now waits for the shopkeeper's approval. duplicate: this\nmessage id was seen before; nothing new was made. ignored: not a job (reason says why: file_not_pdf, pdf_unreadable,\npdf_encrypted, file_too_large, rate_limited, queue_full, no_rate_card, shop_not_accepting, ...).",
+        "properties": {
+          "order_short_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Short Code"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "result": {
+            "description": "accepted | duplicate | ignored",
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "IntakeResult",
+        "type": "object"
+      },
       "JobListResponse": {
         "additionalProperties": false,
         "description": "The shop app's poll. Calling it is also the heartbeat: one request does both. `wake` is absent when the\nserver cannot send wake signals; the app then checks in more often.",
@@ -526,6 +564,18 @@
             "title": "Job Id",
             "type": "string"
           },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sender's message caption, verbatim (at most 200 characters)",
+            "title": "Note"
+          },
           "order_files": {
             "default": 1,
             "description": "How many files the customer sent in this order",
@@ -562,6 +612,24 @@
               }
             ],
             "title": "Page Range"
+          },
+          "sender_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sender's profile name and the last 4 digits of the number (never the full number)",
+            "title": "Sender Label"
+          },
+          "source": {
+            "default": "web",
+            "description": "Where the order came from: web, whatsapp or intake (another service)",
+            "title": "Source",
+            "type": "string"
           },
           "status": {
             "$ref": "#/components/schemas/JobStatus"
@@ -3737,6 +3805,197 @@
         "summary": "Pair Start",
         "tags": [
           "shop-agent"
+        ]
+      }
+    },
+    "/v1/intake/generic": {
+      "post": {
+        "description": "Any other service (an email bot, Twilio, n8n, ...) sends one PDF with the channel's token. Same pipeline as\nWhatsApp: the job waits for the shopkeeper's approval. 503 means try again with the same message_id.",
+        "operationId": "intakeGeneric",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-intake-token",
+            "required": true,
+            "schema": {
+              "title": "X-Intake-Token",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "description": "The PDF (at most 25 MB)",
+                    "format": "binary",
+                    "type": "string"
+                  },
+                  "message_id": {
+                    "description": "The caller's own unique id for this message; a repeated id makes nothing new",
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "note": {
+                    "description": "Caption; simple settings are read from it (\"2 copies\", \"colour\", \"both sides\", \"pages 1-5\"); shown verbatim (200 characters)",
+                    "type": "string"
+                  },
+                  "sender_name": {
+                    "description": "Shown to the shopkeeper (first 40 characters)",
+                    "type": "string"
+                  },
+                  "sender_ref": {
+                    "description": "Phone number or address; only its last 4 characters are kept",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file",
+                  "message_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "426": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Upgrade Required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Intake Generic",
+        "tags": [
+          "intake"
         ]
       }
     },

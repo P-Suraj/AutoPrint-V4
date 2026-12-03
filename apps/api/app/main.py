@@ -8,6 +8,7 @@ become the error envelope through the catalog, and nothing secret is ever logged
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -23,12 +24,14 @@ import psycopg2
 from fastapi import APIRouter, FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.concurrency import run_in_threadpool
 
 from app import schemas as s
 from app import report as reports
 from app.db import Database, InvalidText, PoolBusy, check_text, sha256_hex
 from app.email_auth import EmailAuth, EmailAuthError, make_email_auth
+from app import intake as ik
 from app.errors import CATALOG, SQL_RESULT_MAP, SQL_SUCCESS
 from app.pdf_validation import PdfRejected, validate_pdf
 from app.pricing import PricingError, price_job, validate_rules
@@ -105,10 +108,13 @@ def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tu
 
 
 def create_app(settings: Optional[Settings] = None, *, contract_only: bool = False, email_auth: Optional[EmailAuth] = None,
-               waker: Optional[Waker] = None) -> FastAPI:
-    """contract_only builds the routes without a database; used to export contracts/openapi.json."""
+               waker: Optional[Waker] = None, intake_transport=None) -> FastAPI:
+    """contract_only builds the routes without a database; used to export contracts/openapi.json.
+    intake_transport (tests): an httpx transport that answers the WhatsApp media requests instead of the network."""
     db: Optional[Database] = None
     storage: Optional[Storage] = None
+    intake: Optional[ik.Intake] = None
+    media: Optional[ik.WhatsAppMedia] = None
     stop = threading.Event()
 
     if not contract_only:
@@ -118,6 +124,9 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         email_auth = email_auth or make_email_auth(settings.supabase_url, settings.supabase_publishable_key)
         waker = waker or Waker(settings.supabase_url, settings.supabase_secret_key, settings.supabase_publishable_key,
                                settings.limiter_secret)
+        intake = ik.Intake(db, storage, waker, settings.limiter_secret, settings.max_upload_bytes)
+        if settings.whatsapp_enabled:
+            media = ik.WhatsAppMedia(settings.whatsapp_access_token, transport=intake_transport)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -133,6 +142,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             thread.start()
         yield
         stop.set()
+        if media:
+            media.close()
         if db:
             db.close()
 
@@ -664,6 +675,114 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         check(db.call("shop_device_revoke", sha256_hex(x_shop_key), device_id))
         return Response(status_code=204)
 
+    # ------------------------------------------------------------ intake connectors (docs/INTAKE_DESIGN.md, app/intake.py)
+    # AutoPrint never replies to the sender. Nothing here logs a body, a caption, a name, a number, a token or a URL.
+    intake_router = APIRouter(prefix="/v1/intake", tags=["intake"], responses=ERR)
+
+    async def read_capped(request: Request, cap: int) -> Optional[bytes]:
+        """The raw body, or None when it is larger than `cap` (stops reading as soon as it is)."""
+        declared = request.headers.get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > cap:
+            return None
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > cap:
+                return None
+        return bytes(body)
+
+    @app.get("/v1/intake/whatsapp", include_in_schema=False)
+    def whatsapp_verify(request: Request):
+        """Meta's webhook check: echo hub.challenge when hub.verify_token is ours."""
+        if not settings.whatsapp_enabled:
+            return Response(status_code=404)
+        q = request.query_params
+        token = q.get("hub.verify_token", "")
+        if q.get("hub.mode") == "subscribe" and token and \
+                hmac.compare_digest(sha256_hex(token), sha256_hex(settings.whatsapp_verify_token)):
+            return PlainTextResponse(q.get("hub.challenge", ""))
+        return Response(status_code=403)
+
+    @app.post("/v1/intake/whatsapp", include_in_schema=False)
+    async def whatsapp_webhook(request: Request):
+        """WhatsApp Cloud API notifications. The signature is checked on the raw body before anything is parsed.
+        200 for everything handled or ignored; 503 only for a temporary failure, so Meta sends it again."""
+        if not settings.whatsapp_enabled:
+            return Response(status_code=404)
+        body = await read_capped(request, ik.MAX_WEBHOOK_BYTES)
+        if body is None:
+            return Response(status_code=413)
+        if not ik.valid_signature(settings.whatsapp_app_secret, body, request.headers.get("x-hub-signature-256")):
+            return Response(status_code=401)
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return Response(status_code=400)
+
+        def handle() -> bool:
+            transient = False
+            for m in ik.whatsapp_messages(payload):
+                try:
+                    channel = intake.channel_for_phone_number(m.phone_number_id)
+                    if channel is None:
+                        log.warning("whatsapp message for a number with no channel")
+                        continue
+                    if m.type != "document" or (m.mime_type or "").split(";")[0].strip().lower() != "application/pdf" \
+                            or not m.media_id:
+                        intake.ignore(channel[0], m.message_id, "not_pdf" if m.type == "document" else f"type_{m.type}"[:40])
+                        continue
+                    intake.process(ik.Incoming(
+                        channel_id=channel[0], shop_code=channel[1], source="whatsapp", message_id=m.message_id,
+                        fetch=lambda cap, mid=m.media_id: media.fetch(mid, cap), sender_ref=m.sender,
+                        sender_name=m.profile_name, note=m.caption, file_name=m.file_name))
+                except ik.TRANSIENT_ERRORS:
+                    transient = True                      # the others are recorded; their retry is a duplicate
+            return transient
+
+        if await run_in_threadpool(handle):
+            e = CATALOG["try_again"]
+            return JSONResponse(status_code=e.http_status, content={"error": {"code": e.code, "message": e.message}},
+                                headers={"Retry-After": "30"})
+        return JSONResponse({"status": "ok"})
+
+    @intake_router.post("/generic", response_model=s.IntakeResult, operation_id="intakeGeneric", openapi_extra={
+        "requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+            "type": "object", "required": ["file", "message_id"],
+            "properties": {
+                "file": {"type": "string", "format": "binary", "description": "The PDF (at most 25 MB)"},
+                "message_id": {"type": "string", "maxLength": 200, "description": "The caller's own unique id for this message; a repeated id makes nothing new"},
+                "sender_name": {"type": "string", "description": "Shown to the shopkeeper (first 40 characters)"},
+                "sender_ref": {"type": "string", "description": "Phone number or address; only its last 4 characters are kept"},
+                "note": {"type": "string", "description": "Caption; simple settings are read from it (\"2 copies\", \"colour\", \"both sides\", \"pages 1-5\"); shown verbatim (200 characters)"}}}}}}})
+    async def intake_generic(request: Request, x_intake_token: str = Header(...)):
+        """Any other service (an email bot, Twilio, n8n, ...) sends one PDF with the channel's token. Same pipeline as
+        WhatsApp: the job waits for the shopkeeper's approval. 503 means try again with the same message_id."""
+        channel = await run_in_threadpool(intake.channel_for_token, x_intake_token)
+        if channel is None:
+            raise ApiException("unauthorized")
+        body = await read_capped(request, settings.max_upload_bytes + 65_536)
+        if body is None:
+            raise ApiException("file_too_large")
+        try:
+            fields = ik.parse_multipart(body, request.headers.get("content-type", ""))
+            text = {k: v[0].decode("utf-8") for k, v in fields.items() if k != "file"}
+        except (ValueError, UnicodeDecodeError):
+            raise ApiException("invalid_request") from None
+        message_id = (text.get("message_id") or "").strip()
+        if not message_id or len(message_id) > 200 or "file" not in fields:
+            raise ApiException("invalid_request")
+        check_text(text)
+        data, file_name = fields["file"]
+        try:
+            out = await run_in_threadpool(intake.process, ik.Incoming(
+                channel_id=channel[0], shop_code=channel[1], source="intake", message_id=message_id,
+                fetch=lambda cap: data, sender_ref=text.get("sender_ref"), sender_name=text.get("sender_name"),
+                note=text.get("note"), file_name=file_name))
+        except ik.Transient:
+            raise ApiException("try_again") from None
+        return s.IntakeResult(result=out.result, reason=out.reason, order_short_code=out.order_short_code)
+
+    app.include_router(intake_router)
     app.include_router(shop)
     app.include_router(customer)
     app.include_router(agent)
@@ -693,7 +812,6 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             return Response(content=data, media_type="application/pdf")
 
     def require_maintenance_token(token: str) -> None:
-        import hmac
         if not settings.maintenance_token or not hmac.compare_digest(
                 sha256_hex(token), sha256_hex(settings.maintenance_token)):
             raise ApiException("unauthorized")
