@@ -116,8 +116,8 @@ Before this step the WhatsApp work must be live: ask Claude to merge and deploy 
 Run in PowerShell from `F:\Projects\AutoPrint-V4`:
 
 ```
-appspi\.venv\Scripts\python.exe scriptsp_remote.py intake-add-whatsapp --shop TST001 --phone-number-id 123456789012345 --label "Shop WhatsApp"
-appspi\.venv\Scripts\python.exe scriptsp_remote.py intake-list
+apps\api\.venv\Scripts\python.exe scripts\ap_remote.py intake-add-whatsapp --shop TST001 --phone-number-id 123456789012345 --label "Shop WhatsApp"
+apps\api\.venv\Scripts\python.exe scripts\ap_remote.py intake-list
 ```
 
 You need the shop's code and the **Phone number ID** from step 2.9 (not the phone number itself).
