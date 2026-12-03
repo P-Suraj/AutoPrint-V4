@@ -161,12 +161,12 @@ The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `htt
 - Customers send a PDF to the shop's WhatsApp number; it becomes a job awaiting approval, labelled WhatsApp with name, last 4 digits and caption. AutoPrint never replies (founder: replies cost money). Any other service plugs in through `/v1/intake/generic` with its own token.
 - Migration `0023_intake_channels.sql` is new on this branch. **The payments branch also has a 0023 and 0024**: when payments is merged after this, renumber payments to 0024 and 0025 again.
 
-- **Changed 3 Dec (H-25, G-46): one AutoPrint WhatsApp number for all shops, routed by shop code** (design section "Update 3 Dec 2026" in `docs/INTAKE_DESIGN.md`). Being built by two sub-agents (server routing and held files; poster/shop page WhatsApp QR and the setup guide). Until their results are recorded in the status file, treat the routing as not built.
+- **Changed 3 Dec (H-25, G-46): one AutoPrint WhatsApp number for all shops, routed by shop code** (design section "Update 3 Dec 2026" in `docs/INTAKE_DESIGN.md`). Built and committed: routing by code, files without a code held 1 hour, poster QR and shop-page link, setup guide rewritten. All suites green on the final code (status file, "H-25" sections). Open: with GitHub Actions off, held files expire only while some shop app polls; no 48-hour cap for held files yet.
 
 ### Next steps, in order
 1. Founder: add a contact email to `apps/web/public/privacy.html` and read it.
 2. Founder says when to put it live (no WhatsApp account needed; it stays off until the three settings exist). Model: merge to `main`, push, then `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate` (0023), check `/health/ready`, `/privacy.html`, and that `/v1/intake/whatsapp` answers 404. Optional before WhatsApp: `ap_remote.py intake-add-generic --shop TST001` and send a test PDF with `curl` to prove the path live.
-3. Founder: WhatsApp Business setup per `docs/pilot/WHATSAPP_SETUP.md` (separate phone number recommended), puts the three settings in `.env`; model runs `set_vercel_env.py --keep-maintenance-token` and redeploys; founder connects the number (`ap_remote.py intake-add-whatsapp`) and sends a test PDF.
+3. Founder: ONE AutoPrint WhatsApp Business number per `docs/pilot/WHATSAPP_SETUP.md` (a separate phone number), puts the three secrets and `AUTOPRINT_V4_WHATSAPP_NUMBER` in `.env`; model runs `set_vercel_env.py --keep-maintenance-token` and redeploys; founder connects the number once (`ap_remote.py intake-add-whatsapp --phone-number-id ID`, no `--shop`), reprints shop posters (they gain the WhatsApp QR), and sends test PDFs (code as a message, code in the caption, no code).
 4. Shop app 4.0.9 (or next free number) with the WhatsApp label must be built and installed for the label to show; older apps show the job without it.
 
 ## 3 Dec 2026, evening: releasing the low-CPU branch
