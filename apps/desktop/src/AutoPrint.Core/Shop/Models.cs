@@ -22,10 +22,15 @@ public enum Resolution { Completed, Failed, Retry }
 
 public sealed record PrintOptions(int Copies, bool Color, bool Duplex, string? PageRange);
 
+/// <param name="Source">"web", "whatsapp" or "intake" (docs/INTAKE_DESIGN.md). Kept as text, not an enum, so a source this
+/// app does not know yet cannot break the poll. A server older than intake sends nothing, which means "web".</param>
+/// <param name="SenderLabel">Who sent it, e.g. "Ravi ··4821". Comes from the customer's message: untrusted text.</param>
+/// <param name="Note">The customer's caption. Untrusted text, shown only through JobText.Note.</param>
 public sealed record JobSummary(
     Guid JobId, string OrderShortCode, string DocumentName, int PageCount, int Copies, bool Color, bool Duplex,
     string? PageRange, int AmountPaise, JobStatus Status, DateTimeOffset CreatedAt, DateTimeOffset? ApprovalExpiresAt,
-    int AttemptCount, int OrderFiles = 1, int? OrderTotalPaise = null);
+    int AttemptCount, int OrderFiles = 1, int? OrderTotalPaise = null,
+    string? Source = null, string? SenderLabel = null, string? Note = null);
 
 public sealed record JobListResponse(string ShopCode, string ShopName, IReadOnlyList<JobSummary> Jobs, int ContractVersion, WakeChannel? Wake = null);
 

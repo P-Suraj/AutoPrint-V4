@@ -549,3 +549,9 @@ Why: the old Vercel account was paused on 2 Nov for Fluid Active CPU (4 h a mont
 - **GitHub Actions is turned off by the founder** (founder's word, 3 Dec). So `.github/workflows/maintenance.yml` (hourly sweep and file deletion) does not run, and neither do CI tests on push. Cleanup now happens only when a shop app checks in (`agent_poll` sweeps when due, then deletes at most 10 due files). If no shop PC is on, expired orders are not swept and files past their deletion deadline stay in storage until one checks in.
 
 - **Founder's test, 3 Dec night:** founder installed 4.0.8 and sent a test order; "it worked perfectly fine" (founder's word; the model did not see the print or measure the time to wake).
+
+## 3 December 2026: WhatsApp and third-party intake (H-24, G-45; design `docs/INTAKE_DESIGN.md`)
+
+Branch `wip/2026-12-03-whatsapp-intake` (from `main` 372900b). Not pushed, not deployed.
+
+**Shop app (sub-agent, `apps/desktop` only):** `JobSummary` gains optional `Source`, `SenderLabel`, `Note` (wire names `source`, `sender_label`, `note`; missing = web job; unknown source shows as "Other app"). `JobText.Source/Sender/Note/Flatten` (one line, control and invisible direction characters removed, note cut at 200 and sender at 60 without splitting an emoji). `Ui.AddOrigin` adds "**WhatsApp** · Ravi ··4821" and "Customer wrote: “…”" to the job card, the order card, each file row of an opened order (one line with tooltip) and the preview header; web jobs unchanged; text set as plain `TextBlock.Text`; no new styles or motion. Checked: `dotnet test apps/desktop/tests/AutoPrint.Core.Tests` 186 passed, 7 skipped, 1 failed: `ContractTests...JobSummary`, expected until `contracts/openapi.json` gains the three fields (server agent's file); 7 new `IntakeTests` pass. `dotnet build apps/desktop/src/AutoPrint.Desktop -c Release` 0 warnings. **Not verified:** not seen on a screen; not run against a server sending the fields.

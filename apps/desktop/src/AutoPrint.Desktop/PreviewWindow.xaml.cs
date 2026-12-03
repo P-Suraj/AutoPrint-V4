@@ -46,6 +46,7 @@ public partial class PreviewWindow : Window
         Code.Text = job.OrderShortCode;
         Title1.Text = job.DocumentName; Title1.ToolTip = job.DocumentName;
         foreach (var fact in new[] { JobText.Pages(job), JobText.Plural(job.Copies, "copy", "copies"), JobText.Colour(job), JobText.SidesChoice(job) }) Detail.Add(fact, "Soft");
+        Ui.AddOrigin(Mid, job, oneLine: true);                                 // WhatsApp or another app: where from, who, their words
         AmountText.Text = JobText.Money(job.AmountPaise);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height); Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         JobChanged(job);

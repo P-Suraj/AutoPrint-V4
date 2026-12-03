@@ -15,7 +15,7 @@
                     <TextBlock Style="{StaticResource Eyebrow}" Text="ORDER CODE"/>
                     <TextBlock x:Name="Code" Style="{StaticResource OrderCode}" FontSize="26"/>
                 </StackPanel>
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <StackPanel x:Name="Mid" Grid.Column="1" VerticalAlignment="Center">
                     <TextBlock x:Name="Title1" Style="{StaticResource H2}" TextTrimming="CharacterEllipsis"/>
                     <local:Facts x:Name="Detail" Margin="0,2,0,0"/>
                 </StackPanel>

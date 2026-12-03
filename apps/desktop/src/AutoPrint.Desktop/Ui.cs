@@ -24,6 +24,27 @@ internal static class Ui
         return t;
     }
 
+    /// <summary>For a request that did not come through the website: where it came from and who sent it, then the
+    /// customer's own words, as plain text. Adds nothing for a website request, so those cards stay as they were.</summary>
+    /// <param name="oneLine">Keep the customer's words to one line (cut with "…", whole text in the tooltip).</param>
+    public static void AddOrigin(Panel to, AutoPrint.Core.Shop.JobSummary j, bool oneLine = false)
+    {
+        if (AutoPrint.Core.Shop.JobText.Source(j) is { } source)
+        {
+            var from = new Facts { Margin = new Thickness(0, 2, 0, 0) };
+            from.Add(source, "Soft").FontWeight = FontWeights.SemiBold;
+            if (AutoPrint.Core.Shop.JobText.Sender(j) is { } who) from.Add(who, "Soft");
+            to.Children.Add(from);
+        }
+        if (AutoPrint.Core.Shop.JobText.Note(j) is { } note)
+        {
+            var t = T(note, "Soft"); t.Margin = new Thickness(0, 2, 0, 0);
+            if (oneLine) { t.TextWrapping = TextWrapping.NoWrap; t.TextTrimming = TextTrimming.CharacterEllipsis; t.ToolTip = note; }
+            else t.TextWrapping = TextWrapping.Wrap;
+            to.Children.Add(t);
+        }
+    }
+
     public static TextBlock Icon(string glyph, string colour, double size = 16) =>
         new() { Text = glyph, Style = Res<Style>("Icon"), Foreground = Brush(colour), FontSize = size };
 
