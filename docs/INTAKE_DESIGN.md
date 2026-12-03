@@ -2,7 +2,19 @@
 
 Status: design, 3 Dec 2026. Decision H-24 (founder), G-45 (model). Built on branch `wip/2026-12-03-whatsapp-intake`; see `docs/IMPLEMENTATION_STATUS.md` for what is built and verified.
 
-## What the founder asked for
+## Update 3 Dec 2026 (H-25, G-46): one AutoPrint number, routed by shop code
+
+Customers message **one AutoPrint WhatsApp number**. A channel can now have no shop; such a channel routes each PDF by shop code. Per-shop channels (a shop's own number, or a generic token tied to a shop) still work and ignore codes.
+
+- **Code format:** 3 letters and 3 digits (ABC123), any case, optionally with one space or dash (`abc 123`, `ABC-123`). It must be a word on its own. A code that matches is only used if the shop exists and accepts orders. The code is removed from the caption before copies, colour and pages are read, so its digits are never read as pages.
+- **Where the code comes from, in order:** (1) the file's caption; (2) the sender's current shop, set by a text message containing exactly one valid code, valid for 1 hour after that text.
+- **No usable code:** the file is validated and **held** for 1 hour (stored like any upload, no order yet). If the same sender sends a valid code in that hour (as a text, or in another file's caption), the held files go to that shop as normal jobs, oldest first. After 1 hour a held file is deleted and recorded as `expired_no_code`.
+- **Wrong code** (no such shop, shop not accepting, intake not allowed) or **two different valid codes** in one caption: counts as no code. Never the nearest code.
+- **Getting the code there without typing:** the shop poster shows a second QR, "Send on WhatsApp", linking to `https://wa.me/<AutoPrint number>?text=<SHOP CODE>`; the customer taps send, then sends the PDF. Shown only when `AUTOPRINT_V4_WHATSAPP_NUMBER` (public, digits with country code) is set.
+- **Visibility:** the founder's `intake-list` counts held, routed-after-hold and expired files per channel. A shop never sees a file that was not routed to it.
+- **No reply** still holds (H-24): the customer is not told a file was held or expired. The static business profile text (About / description, set once in Meta) can say "Send the shop code with your PDF".
+
+
 
 Customers send a PDF to the shop's WhatsApp number and it reaches the shop app as a job. **AutoPrint never replies** on WhatsApp for now (founder, 3 Dec: replying is a paid service; customers will be moved to the website/app later). The WhatsApp Business account is not set up yet, so the software must be ready to "plug and play" when it is, and other services must be able to plug in the same way.
 
