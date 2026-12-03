@@ -155,6 +155,14 @@ The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `htt
 4. If the old project's environment variables were changed on the old account in the meantime, run `apps\api\.venv\Scripts\python.exe scripts\set_vercel_env.py --keep-maintenance-token` after step 2 (it targets the old project again).
 5. Then resume the 16 November steps below (merge and push the low-CPU branch, migrate 0022, publishable key), reading "the site" as `autoprint-v4.vercel.app`. **`dist\AutoPrintSetup-4.0.8.exe` was built with the new address: rebuild it before installing or releasing** (the source is fixed).
 
+## WhatsApp prototype plan (H-26..H-28), 3 Dec 2026: NOTHING DEPLOYED, waiting for the founder
+
+1. **Privacy page alone:** commit `89784d4` on `main` in worktree `F:\Projects\AutoPrint-V4-main` adds only `apps/web/public/privacy.html` (no WhatsApp code). **Not pushed: needs the founder's approval** (H-28). After approval: `git -C ../AutoPrint-V4-main push origin main`, then check `https://autoprint-v4.vercel.app/privacy.html` answers 200 with the page (Vercel serves static files before its rewrites).
+2. Founder: Meta app > App settings > Basic: Privacy policy URL = that address; then publish the app (Live). Meta: an unpublished app receives only the dashboard's test webhooks.
+3. Founder fills the `.env` settings listed in `scripts/whatsapp_local.py`, installs cloudflared (`winget install --id Cloudflare.cloudflared`), runs `appspi\.venv\Scripts\python.exe scripts\whatsapp_local.py`, pastes the printed callback URL and the verify token into Meta's webhook configuration, subscribes to `messages`. The tunnel address changes every run.
+4. Test from the phone: shop code `TST001`, then a PDF, Confirm / Change / Cancel. Jobs print in the runner's window (no shop app is connected to the local server).
+5. Later, with approval: deploy the WhatsApp branch; then the callback becomes `https://autoprint-v4.vercel.app/v1/intake/whatsapp` (stable).
+
 ## WhatsApp and third-party intake (H-24, G-45), 3 Dec 2026: built, NOT live
 
 - Branch `wip/2026-12-03-whatsapp-intake` (from `main` 372900b), committed locally, not pushed. Design `docs/INTAKE_DESIGN.md`; founder setup `docs/pilot/WHATSAPP_SETUP.md`; operations RUNBOOK section 10; evidence in the status file, "3 December 2026: WhatsApp and third-party intake". All suites green on the final code.
