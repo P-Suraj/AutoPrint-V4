@@ -7,7 +7,7 @@ namespace AutoPrint.Desktop;
 /// <summary>Non-secret settings, stored per Windows user. Secrets live in the DPAPI credential store.</summary>
 public sealed class Settings
 {
-    public string ApiBaseUrl { get; set; } = "https://autoprint-v4.vercel.app";
+    public string ApiBaseUrl { get; set; } = AutoPrint.Core.ApiHost.Current;
     public string? BlackWhitePrinter { get; set; }
     public string? ColorPrinter { get; set; }
 
@@ -49,10 +49,19 @@ public sealed class Settings
     {
         try
         {
-            if (File.Exists(FilePath)) return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) is { ApiBaseUrl.Length: > 0 } s ? s : new();
+            if (File.Exists(FilePath)) return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) is { ApiBaseUrl.Length: > 0 } s
+                ? WithCurrentHost(s) : new();
         }
         catch (Exception e) { App.Log("settings unreadable, using defaults: " + e.GetType().Name); }
         return new();
+    }
+
+    /// <summary>A copy saved with the second-account address (16 Nov to 3 Dec 2026) is moved back to the original.</summary>
+    private static Settings WithCurrentHost(Settings s)
+    {
+        var url = AutoPrint.Core.ApiHost.Migrate(s.ApiBaseUrl);
+        if (url != s.ApiBaseUrl) { App.Log("server address moved back to the original"); s.ApiBaseUrl = url; s.Save(); }
+        return s;
     }
 
     /// <summary>Written to a second file and swapped in, so a power cut cannot leave half a settings file. False when it could not be saved.</summary>

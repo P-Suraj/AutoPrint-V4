@@ -18,7 +18,7 @@ from typing import Any, Optional
 
 from app.db import Database
 
-OFFLINE_GAP_SECONDS = 120          # must match ap.touch_device (migration 0011)
+OFFLINE_GAP_SECONDS = 900          # must match ap.touch_device (migration 0022; 120 s in 0011)
 MAX_WINDOW_HOURS = 24 * 90
 
 # One shop's jobs created inside the window, the events of those jobs, and their print attempts.

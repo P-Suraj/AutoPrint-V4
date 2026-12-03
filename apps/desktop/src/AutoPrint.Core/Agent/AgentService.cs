@@ -10,7 +10,9 @@ public sealed record AgentState(
     string? CannotPrint = null, RunResult? LastRun = null);
 
 /// <summary>
-/// Keeps the shop PC connected. One request every ~10 s does both heartbeat and queue refresh; approving a job
+/// Keeps the shop PC connected. One request does both heartbeat and queue refresh. While the wake channel is
+/// listening (<see cref="IWakeSource"/>), the server signals new work and the agent checks in only every 5 minutes;
+/// without it, every minute (it was every 10 s until 4.0.8, which used up the free server allowance). Approving a job
 /// wakes the loop at once, so "approve" feels instant instead of waiting for the next poll. It never exits on a
 /// network failure or on a bug: it backs off and keeps trying (V3's agent died permanently if offline at boot).
 /// Printing runs beside the loop, not inside it, so the heartbeat and the queue keep refreshing during a long
@@ -25,6 +27,8 @@ public sealed class AgentService
     private readonly IShopApi _api;
     private readonly PrintOrchestrator _orchestrator;
     private readonly TimeSpan _pollEvery;
+    private readonly TimeSpan _idleEvery;
+    private readonly IWakeSource? _wakeSource;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Action<string>? _log;
     private readonly SemaphoreSlim _wake = new(0, 1);
@@ -36,12 +40,24 @@ public sealed class AgentService
     public event Action<AgentState>? StateChanged;
     public AgentState State => _state;
 
+    /// <param name="pollEvery">Between check-ins when no wake channel is listening (default 1 minute).</param>
+    /// <param name="idleEvery">Between check-ins while the wake channel listens (default 5 minutes).</param>
     public AgentService(IShopApi api, PrintOrchestrator orchestrator, TimeSpan? pollEvery = null,
-                        Func<TimeSpan, CancellationToken, Task>? delay = null, Action<string>? log = null)
+                        Func<TimeSpan, CancellationToken, Task>? delay = null, Action<string>? log = null,
+                        IWakeSource? wake = null, TimeSpan? idleEvery = null)
     {
         _api = api; _orchestrator = orchestrator; _log = log;
-        _pollEvery = pollEvery ?? TimeSpan.FromSeconds(10);
+        _pollEvery = pollEvery ?? TimeSpan.FromMinutes(1);
+        _idleEvery = idleEvery ?? TimeSpan.FromMinutes(5);
         _delay = delay ?? Task.Delay;
+        _wakeSource = wake;
+        if (wake is not null)
+        {
+            // a signal polls at once, but never more than once every 2 s however many arrive
+            wake.Woken += () => WakeIfStale(TimeSpan.FromSeconds(2));
+            // a lost channel is often a lost network: find out now, so the window shows it (at most every 30 s)
+            wake.Lost += () => WakeIfStale(TimeSpan.FromSeconds(30));
+        }
         orchestrator.ActivityChanged += a => Publish(s => s with { Current = a.Stage == Stage.Idle ? null : a });
     }
 
@@ -95,6 +111,7 @@ public sealed class AgentService
                 finally { Interlocked.Exchange(ref _polledAt, Environment.TickCount64); }
                 failures = 0;
                 Publish(s => s with { Online = true, NeedsPairing = false, Queue = snap, Problem = null, LastPollAt = snap.At });
+                try { _wakeSource?.Use(snap.Wake); } catch (Exception e) { Log("wake channel: " + SafeText.Describe(e)); }
 
                 if (idle && _state.CannotPrint is null && snap.Jobs.Any(j => j.Status == JobStatus.Approved))
                     printing = PrintApprovedAsync(ct);
@@ -123,6 +140,7 @@ public sealed class AgentService
             catch (Exception e) { Log("wait failed: " + SafeText.Describe(e)); }
         }
         if (printing is not null) { try { await printing; } catch (Exception) { /* it logs its own end */ } }
+        try { _wakeSource?.Use(null); } catch (Exception) { /* stopping anyway */ }
     }
 
     /// <summary>Settles attempts whose outcome never reached the server. A fault in the local print record does not
@@ -165,10 +183,11 @@ public sealed class AgentService
         finally { if (ran) Wake(); }
     }
 
-    /// <summary>10 s normally; after failures 2, 4, 8, 16, 30, 60 s with a little jitter so shops do not all retry together.</summary>
+    /// <summary>5 minutes while the wake channel listens, 1 minute otherwise; after failures 2, 4, 8, 16, 30, 60 s
+    /// with a little jitter so shops do not all retry together.</summary>
     internal TimeSpan NextDelay(int failures)
     {
-        if (failures <= 0) return _pollEvery;
+        if (failures <= 0) return _wakeSource?.Connected == true ? _idleEvery : _pollEvery;
         var secs = Math.Min(60, 2 * Math.Pow(2, Math.Min(failures - 1, 5)));
         return TimeSpan.FromSeconds(secs * (0.85 + _rng.NextDouble() * 0.3));
     }

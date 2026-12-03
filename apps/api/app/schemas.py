@@ -314,11 +314,21 @@ class JobSummary(Strict):
     order_total_paise: Optional[int] = Field(default=None, description="What to collect for the whole order")
 
 
+class WakeChannel(Strict):
+    """Where the shop app listens for "something arrived, poll now" (Supabase Realtime broadcast; app/wake.py).
+    The key is the project's publishable key, which is public by design. The signal itself carries no data."""
+    url: str
+    key: str
+    topic: str
+
+
 class JobListResponse(Strict):
-    """The shop app's poll. Calling it is also the heartbeat: one request does both."""
+    """The shop app's poll. Calling it is also the heartbeat: one request does both. `wake` is absent when the
+    server cannot send wake signals; the app then checks in more often."""
     shop_code: str
     shop_name: str
     jobs: list[JobSummary]
+    wake: Optional[WakeChannel] = None
     contract_version: int = CONTRACT_VERSION
 
 

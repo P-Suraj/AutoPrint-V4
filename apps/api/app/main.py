@@ -34,6 +34,7 @@ from app.pdf_validation import PdfRejected, validate_pdf
 from app.pricing import PricingError, price_job, validate_rules
 from app.settings import Settings, load_settings
 from app.storage import LocalStorage, Storage, SupabaseStorage
+from app.wake import Waker
 from app.wording import CUSTOMER_MESSAGE
 
 API_VERSION = "0.2.0"
@@ -103,7 +104,8 @@ def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tu
     return deleted, failed
 
 
-def create_app(settings: Optional[Settings] = None, *, contract_only: bool = False, email_auth: Optional[EmailAuth] = None) -> FastAPI:
+def create_app(settings: Optional[Settings] = None, *, contract_only: bool = False, email_auth: Optional[EmailAuth] = None,
+               waker: Optional[Waker] = None) -> FastAPI:
     """contract_only builds the routes without a database; used to export contracts/openapi.json."""
     db: Optional[Database] = None
     storage: Optional[Storage] = None
@@ -114,6 +116,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         db = Database(settings.database_url)
         storage = make_storage(settings)
         email_auth = email_auth or make_email_auth(settings.supabase_url, settings.supabase_publishable_key)
+        waker = waker or Waker(settings.supabase_url, settings.supabase_secret_key, settings.supabase_publishable_key,
+                               settings.limiter_secret)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -415,11 +419,15 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
     @customer.post("/orders/{order_id}/submit", response_model=s.SubmitOrderResponse, operation_id="submitOrder")
     def submit_order(order_id: UUID, body: s.SubmitOrderRequest, x_order_secret: str = Header(...)):
         # One round trip: the secret check and the submission. Nothing here can fail as text, and there is no limiter.
-        res = db.one("SELECT CASE WHEN ap.order_for_secret(%s) IS DISTINCT FROM %s THEN NULL ELSE ap.submit_order(%s, %s) END",
-                     (sha256_hex(x_order_secret), order_id, order_id, body.quote_id))[0]
+        # The shop code comes back in the same round trip, for the wake signal.
+        res, shop_code = db.one(
+            "SELECT CASE WHEN ap.order_for_secret(%s) IS DISTINCT FROM %s THEN NULL ELSE ap.submit_order(%s, %s) END, "
+            "(SELECT s.code FROM ap.orders o JOIN ap.shops s ON s.id = o.shop_id WHERE o.id = %s)",
+            (sha256_hex(x_order_secret), order_id, order_id, body.quote_id, order_id))
         if res is None:
             raise ApiException("order_not_found")             # same answer for "wrong secret" and "no such order"
         check(res)
+        waker.send(shop_code)                                 # the shop's computers poll now instead of at their next check-in
         if "payment_mode" in res:                             # ap.submit_order from migration 0019 answers with the payment
             pay = (res["payment_mode"], res["payment_status"], res["amount_paise"])
         else:                                                 # a database without 0019: read the payment, as before
@@ -486,7 +494,9 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 delete_due_documents(db, storage, limit=10)   # at most once a minute, a few objects
             except Exception as exc:                          # cleanup is retried later; the shop's queue must still arrive
                 log.error("cleanup after poll failed: %s", type(exc).__name__)
-        return s.JobListResponse(shop_code=res["shop_code"], shop_name=res["shop_name"], jobs=res["jobs"])
+        wake = waker.channel(res["shop_code"])
+        return s.JobListResponse(shop_code=res["shop_code"], shop_name=res["shop_name"], jobs=res["jobs"],
+                                 wake=s.WakeChannel(**wake) if wake else None)
 
     @agent.get("/jobs/{job_id}/document", response_model=s.DocumentAccess, operation_id="getJobDocument")
     def job_document(job_id: UUID, x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):

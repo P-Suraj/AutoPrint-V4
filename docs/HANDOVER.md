@@ -134,3 +134,42 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 **Update, 7 October night (3):** the 4.0.6 source is merged into `main` and pushed (founder said "deploy"). It changes only the Windows app; the website code is the same. Still to do by the founder: publish release `v4.0.6` with `dist\AutoPrintSetup.exe`, then steps 4 and 5 above.
 
 **Update, 7 October night (4):** migration **0021** (files deleted when their job is done, decision H-9) is written and tested on branch `wip/2026-10-07-delete-when-done`, not deployed. To put it live: say "deploy" (merge and push), then `PY scripts\ap_remote.py migrate`, then `status`. After that, send a test print and look at the `print-documents` bucket a minute or two later: the file should be gone. Also still to do: add the GitHub secret `AUTOPRINT_MAINTENANCE_TOKEN` so files are cleaned up even when no shop computer is on.
+
+## 3 December 2026: the move to the new Vercel account is REVERSED (decision H-23): read this first
+
+The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `https://autoprint-v4.vercel.app`) is back online and is the only one to use. Everything below in the 16 November section that says `auto-print-v4.vercel.app` or team `belivers1` is out of date; the low-CPU work in it still applies.
+
+- Done by the model on branch `wip/2026-11-16-new-host-low-cpu`: every address in code, scripts, tests and the maintenance workflow points back at `autoprint-v4.vercel.app`; `scripts/set_vercel_env.py` is back to the old project id (identical to `main`); the Windows app now moves a saved `auto-print-v4` address back to the original (`ApiHost.Retired`). The low-CPU changes (wake signals, 5-minute check-ins, migration 0022) are kept.
+- Same on `wip/2026-10-07-payments`: `scripts/set_vercel_env.py` reverted to the old project.
+- `main` and the live site were never changed by the move, so the old site already runs the right code.
+- **Checked 3 Dec by `curl`:** `https://autoprint-v4.vercel.app/health` 200, but `/health/ready` 503 `database: failed`, and the same on the new address: the V4 **Supabase project is unreachable again** (most likely paused for inactivity, as on 16 Nov). Not caused by Vercel.
+
+### Founder's steps, in order
+**Update, 3 Dec, later:** steps 2 and 3 are DONE. The founder ran `vercel link`; `.vercel/repo.json` now links project `autoprint-v4` in team `zodiacsuraj-5177s-projects` (checked by the model). The founder deleted the second project (on his word; the model saw `https://auto-print-v4.vercel.app/health` answer 404). Step 1 (Supabase) is still open: `/health/ready` on the old site is still 503.
+
+**Update, 3 Dec, latest:** step 1 is DONE. The founder restored the V4 Supabase project; a few minutes later the model checked `https://autoprint-v4.vercel.app` with `curl`: `/health/ready` 200 `database: ok`, `/` 200, `/v1/shops/TST001` 200, and the shop key in `dist\SHOP_LINK.txt` answers `GET /v1/shop/me` 200. Steps 1 to 3 are done; step 4 is not needed while the site answers correctly. Next is step 5, which waits for the founder to allow pushes and deploys (the authorities are still reviewing the live site). Note: `dist\SHOP_LINK.txt` still holds the second-account address; the key is unchanged and works on the original address. Supabase pauses free projects after about a week with no activity, so it may pause again.
+
+1. Restore the V4 Supabase project (Supabase dashboard > the project > Restore). Then `/health/ready` should say `database: ok`.
+2. Point the Vercel CLI on this PC at the old account and project: `vercel logout`, `vercel login` (as zodiacsuraj), then in `F:\Projects\AutoPrint-V4` run `vercel link` and pick the `autoprint-v4` project. Right now `.vercel\project.json` still links the new project `auto-print-v4`.
+3. In the new account (team `belivers1`), delete project `auto-print-v4` (Settings > Advanced > Delete), or at least disconnect its Git repository, so a push to `main` does not deploy twice. Check in GitHub > Settings > Integrations/Applications that only the zodiacsuraj Vercel app is connected, if you want the new account fully gone.
+4. If the old project's environment variables were changed on the old account in the meantime, run `apps\api\.venv\Scripts\python.exe scripts\set_vercel_env.py --keep-maintenance-token` after step 2 (it targets the old project again).
+5. Then resume the 16 November steps below (merge and push the low-CPU branch, migrate 0022, publishable key), reading "the site" as `autoprint-v4.vercel.app`. **`dist\AutoPrintSetup-4.0.8.exe` was built with the new address: rebuild it before installing or releasing** (the source is fixed).
+
+## 3 Dec 2026, evening: releasing the low-CPU branch
+
+Founder said to do all pending steps. Tests green after one docstring fix; installer 4.0.8 rebuilt for the original address; payments branch renumbered (0023/0024, app 4.0.9) in worktree `F:\Projects\AutoPrint-V4-payments`. Evidence and open defects: status file, "3 December 2026, evening". Release progress is recorded below this line as it happens.
+
+## NEW HOST AND LOW-CPU SHOP APP, 16 November 2026 (host move reversed on 3 Dec, see above)
+
+- The live site is **`https://auto-print-v4.vercel.app`** on a new Vercel account (team `belivers1`, project `auto-print-v4`); the old account (`autoprint-v4.vercel.app`) is paused. The Vercel CLI on this PC is logged in to the new account; if `vercel whoami` says "Not authorized", look for a stale `currentTeam` in `%APPDATA%\xdg.data\com.vercel.cli\config.json`.
+- Branch `wip/2026-11-16-new-host-low-cpu` (from `main`): wake signals through Supabase Realtime, shop app 4.0.8 checking in every 5 minutes, migration 0022, new address everywhere. Evidence: `docs/IMPLEMENTATION_STATUS.md`, section "16 November 2026". Decisions H-22, G-44.
+- The payments work stays on `wip/2026-10-07-payments`, not deployed. Before it is ever merged: renumber its 0022 and 0023 to 0023 and 0024, bump its Windows app above 4.0.8.
+
+### Next steps, in order
+1. Model: merge the branch into `main` and push (the site deploys by itself from GitHub), then check `/health` and that the poll returns `wake`. **16 Nov: the push was refused by Claude Code's permission check, so nothing is merged or deployed.** The founder can do it: `git checkout main`, `git merge --no-ff wip/2026-11-16-new-host-low-cpu`, `git push origin main`, or allow the push for the model.
+2. Founder: `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate`, then the same with `status` (applies 0022). Until then each 5-minute check-in is logged as "was away".
+3. Founder: paste the Supabase **publishable** key (Project Settings > API Keys, starts `sb_publishable_`); the model adds it to `.env`, runs `scripts\set_vercel_env.py --keep-maintenance-token` and redeploys. Without it the app checks in every minute (no wake signals), and email sign-in stays off.
+4. Founder: install `dist\AutoPrintSetup-4.0.8.exe` and send a PDF to `/s/TST001` (steps in `docs/TEST_THE_WINDOWS_APP.md`, "What is new in 4.0.8"). Publish GitHub release `v4.0.8` with `dist\AutoPrintSetup.exe` when happy.
+5. Founder: after a few days, read the new account's Usage page (Fluid Active CPU) and report it.
+
+**Paused by the founder, 16 Nov 2026, after the steps above were written.** Nothing has changed since: the live site still runs the old `main` build with the new account's environment variables; this branch is committed locally, not pushed; `dist\AutoPrintSetup-4.0.8.exe` is built, not installed; 0022 not applied live; no publishable key yet. Resume at step 1. Also on this PC: local PostgreSQL left running on port 55432 (stop: `"C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe" -D .localdb\data stop`); the untracked `apps/mobile/` folder in this checkout is the payments branch's app left behind by the branch switch, not part of this branch, do not commit it; the Realtime probe script lives only in the session's temp folder and is described in the status file.

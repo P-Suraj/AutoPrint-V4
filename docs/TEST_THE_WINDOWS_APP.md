@@ -22,6 +22,11 @@ Use a test shop (`TST001`). Nothing here touches V3. Allow about 15 minutes.
 3. In the app a card appears (and a tray notification). Press **Preview** to see the pages, then **Approve and print**.
 4. The customer page should move to "printing" and then "Sent to printer".
 
+## What is new in 4.0.8 (16 November)
+- **Server address:** stays `https://autoprint-v4.vercel.app` (the move to `auto-print-v4.vercel.app` was reversed on 3 Dec 2026, decision H-23). A computer that saved the second address is moved back by itself, no new pairing.
+- **The app no longer asks the server every 10 seconds.** It listens for a signal (Supabase Realtime) that the server sends when an order is submitted, and then fetches the list at once. Otherwise it checks in every 5 minutes, or every minute when it cannot listen. Approving still feels instant (the app asks at once after you press a button). The website now says a computer is "online" for 7 minutes after its last check-in, so a PC that is switched off shows as open for up to 7 minutes; its orders wait, they are not lost.
+- What to try: with the app open and idle, send a PDF from a phone at `/s/TST001`. It should appear within a few seconds. If it takes about a minute, the signal is not arriving (look for "wake channel" in the log, `%LOCALAPPDATA%\AutoPrintV4\app.log`).
+
 ## What is new in 4.0.6 (7 October)
 In `AutoPrintSetup-4.0.6.exe` (SHA-256 `0f762c694ab6aac9deabf76416f4c8ee3ad5ef28c0b2b92601d1e95db8fd053f`). Not installed anywhere yet. It replaces 4.0.5, which was never installed.
 - **One card for an order with several files.** When a customer sends several files in one order and two or more are waiting, they are one card: the order code, "3 files from one customer", the sides in all, and what to collect for the files on the card. **Approve and print all** and **Reject all** answer every file. **View files** opens the list: each file has its own Reject, Preview and Approve, so one can be rejected and the rest printed. When only one file of the order is still waiting it goes back to an ordinary card that says "One of 3 files in this order".

@@ -5,7 +5,7 @@
 name: maintenance
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "7 * * * *"   # hourly (every 15 min until 16 Nov 2026); shop apps also sweep when they check in
   workflow_dispatch: {}
 permissions: {}
 jobs:

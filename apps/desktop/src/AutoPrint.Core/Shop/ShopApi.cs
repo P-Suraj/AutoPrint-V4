@@ -69,7 +69,7 @@ public sealed class ShopApi : IShopApi
         r.Headers.Add("X-Agent-Version", _version);
         DateTimeOffset? serverNow = null;
         var res = await SendAsync<JobListResponse>(_http, r, ct, reply => serverNow = reply.Headers.Date);
-        return new QueueSnapshot(res.ShopCode, res.ShopName, res.Jobs, DateTimeOffset.UtcNow, serverNow);
+        return new QueueSnapshot(res.ShopCode, res.ShopName, res.Jobs, DateTimeOffset.UtcNow, serverNow, res.Wake);
     }
 
     public async Task ApproveAsync(Guid jobId, CancellationToken ct)

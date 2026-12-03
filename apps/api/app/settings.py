@@ -27,7 +27,10 @@ class Settings:
     max_upload_bytes: int = 26_214_400              # 25 MiB
     upload_url_ttl_seconds: int = 900
     download_url_ttl_seconds: int = 300
-    agent_online_seconds: int = 45
+    # The shop app checks in every 5 minutes when it is listening for wake signals (app/wake.py), every minute
+    # otherwise, so a computer counts as online for 7 minutes after its last check-in. A PC that is switched off
+    # therefore still shows as open for up to 7 minutes; its orders wait for it, they are not lost.
+    agent_online_seconds: int = 420
     maintenance_interval_seconds: int = 60
     environment: str = "development"
     allowed_origins: tuple[str, ...] = ()

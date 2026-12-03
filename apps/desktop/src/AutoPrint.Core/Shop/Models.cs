@@ -27,7 +27,10 @@ public sealed record JobSummary(
     string? PageRange, int AmountPaise, JobStatus Status, DateTimeOffset CreatedAt, DateTimeOffset? ApprovalExpiresAt,
     int AttemptCount, int OrderFiles = 1, int? OrderTotalPaise = null);
 
-public sealed record JobListResponse(string ShopCode, string ShopName, IReadOnlyList<JobSummary> Jobs, int ContractVersion);
+public sealed record JobListResponse(string ShopCode, string ShopName, IReadOnlyList<JobSummary> Jobs, int ContractVersion, WakeChannel? Wake = null);
+
+/// <summary>Where to listen for "poll now" signals (Supabase Realtime). Absent when the server cannot send them.</summary>
+public sealed record WakeChannel(string Url, string Key, string Topic);
 
 public sealed record DocumentAccess(string DownloadUrl, string Sha256, long ByteSize, int? PageCount);
 
@@ -55,4 +58,6 @@ public sealed record Claim(
 /// <param name="At">When the reply arrived, by this PC's clock.</param>
 /// <param name="ServerNow">The server's own clock at that moment (HTTP Date header), so waiting and expiry times
 /// stay right on a PC whose clock is wrong.</param>
-public sealed record QueueSnapshot(string ShopCode, string ShopName, IReadOnlyList<JobSummary> Jobs, DateTimeOffset At, DateTimeOffset? ServerNow = null);
+/// <param name="Wake">Where to listen for wake signals, as the server said in this poll.</param>
+public sealed record QueueSnapshot(string ShopCode, string ShopName, IReadOnlyList<JobSummary> Jobs, DateTimeOffset At, DateTimeOffset? ServerNow = null,
+                                   WakeChannel? Wake = null);

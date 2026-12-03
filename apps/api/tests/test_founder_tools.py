@@ -161,20 +161,20 @@ def test_time_a_shop_computer_was_away_is_reported_from_recorded_gaps_only(admin
     assert d["offline_tracking"]["available"] is True
     assert d["devices"][0]["offline"]["gaps_ended"] == 0 and d["devices"][0]["offline"]["away_now_seconds"] is None
 
-    raw_db.run("UPDATE ap.devices SET last_seen_at = now() - interval '10 minutes' WHERE id = %s", (agent.id,))
+    raw_db.run("UPDATE ap.devices SET last_seen_at = now() - interval '20 minutes' WHERE id = %s", (agent.id,))   # longer than the 15-minute gap (0022)
     away = report(admin, shop).json()["devices"][0]
-    assert away["online"] is False and 595 <= away["offline"]["away_now_seconds"] <= 610      # the gap is still open
+    assert away["online"] is False and 1195 <= away["offline"]["away_now_seconds"] <= 1210      # the gap is still open
     assert agent.poll().status_code == 200                                                    # the computer comes back
     assert agent.poll().status_code == 200
     back = report(admin, shop).json()["devices"][0]
     assert back["online"] is True and back["offline"]["gaps_ended"] == 1 and back["offline"]["away_now_seconds"] is None
-    assert 595 <= back["offline"]["seconds_in_ended_gaps"] <= 610 and back["offline"]["longest_ended_gap_seconds"] >= 595
+    assert 1195 <= back["offline"]["seconds_in_ended_gaps"] <= 1210 and back["offline"]["longest_ended_gap_seconds"] >= 1195
 
     # a gap that began before the window only counts from the start of the window
     raw_db.run("UPDATE ap.devices SET last_seen_at = now() - interval '3 hours' WHERE id = %s", (agent.id,))
     assert agent.poll().status_code == 200
     one_hour = report(admin, shop, hours=1).json()["devices"][0]["offline"]
-    assert one_hour["gaps_ended"] == 2 and 3595 + 595 <= one_hour["seconds_in_ended_gaps"] <= 3600 + 610
+    assert one_hour["gaps_ended"] == 2 and 3595 + 1195 <= one_hour["seconds_in_ended_gaps"] <= 3600 + 1210
 
 
 # ------------------------------------------------------------------ the founder scripts, end to end

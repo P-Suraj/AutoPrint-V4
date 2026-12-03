@@ -717,7 +717,8 @@ export interface components {
         };
         /**
          * JobListResponse
-         * @description The shop app's poll. Calling it is also the heartbeat: one request does both.
+         * @description The shop app's poll. Calling it is also the heartbeat: one request does both. `wake` is absent when the
+         *     server cannot send wake signals; the app then checks in more often.
          */
         JobListResponse: {
             /**
@@ -731,6 +732,7 @@ export interface components {
             shop_code: string;
             /** Shop Name */
             shop_name: string;
+            wake?: components["schemas"]["WakeChannel"] | null;
         };
         /**
          * JobStatus
@@ -1213,6 +1215,19 @@ export interface components {
             order_id: string;
             payment_mode: components["schemas"]["PaymentMode"];
             payment_status: components["schemas"]["PaymentStatus"];
+        };
+        /**
+         * WakeChannel
+         * @description Where the shop app listens for "something arrived, poll now" (Supabase Realtime broadcast; app/wake.py).
+         *     The key is the project's publishable key, which is public by design. The signal itself carries no data.
+         */
+        WakeChannel: {
+            /** Key */
+            key: string;
+            /** Topic */
+            topic: string;
+            /** Url */
+            url: string;
         };
     };
     responses: never;

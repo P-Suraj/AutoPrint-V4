@@ -32,7 +32,7 @@ def test_shop_lookup_is_case_insensitive_and_reports_agent_status(client, shop, 
     assert client.get(f"/v1/shops/{shop.code}").json()["agent_online"] is False
     raw_db.run("UPDATE ap.devices SET last_seen_at = now() WHERE id = %s", (device,))
     assert client.get(f"/v1/shops/{shop.code}").json()["agent_online"] is True
-    raw_db.run("UPDATE ap.devices SET last_seen_at = now() - interval '2 minutes' WHERE id = %s", (device,))
+    raw_db.run("UPDATE ap.devices SET last_seen_at = now() - interval '8 minutes' WHERE id = %s", (device,))   # online means seen within 7 minutes
     assert client.get(f"/v1/shops/{shop.code}").json()["agent_online"] is False
 
 

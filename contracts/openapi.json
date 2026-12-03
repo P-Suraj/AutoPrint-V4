@@ -401,7 +401,7 @@
       },
       "JobListResponse": {
         "additionalProperties": false,
-        "description": "The shop app's poll. Calling it is also the heartbeat: one request does both.",
+        "description": "The shop app's poll. Calling it is also the heartbeat: one request does both. `wake` is absent when the\nserver cannot send wake signals; the app then checks in more often.",
         "properties": {
           "contract_version": {
             "default": 1,
@@ -422,6 +422,16 @@
           "shop_name": {
             "title": "Shop Name",
             "type": "string"
+          },
+          "wake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WakeChannel"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1614,6 +1624,31 @@
           "amount_paise"
         ],
         "title": "SubmitOrderResponse",
+        "type": "object"
+      },
+      "WakeChannel": {
+        "additionalProperties": false,
+        "description": "Where the shop app listens for \"something arrived, poll now\" (Supabase Realtime broadcast; app/wake.py).\nThe key is the project's publishable key, which is public by design. The signal itself carries no data.",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "topic": {
+            "title": "Topic",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "key",
+          "topic"
+        ],
+        "title": "WakeChannel",
         "type": "object"
       }
     }
