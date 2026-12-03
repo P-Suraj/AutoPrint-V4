@@ -27,6 +27,7 @@ import psycopg2
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "apps" / "api"))
 from app.db import sha256_hex  # noqa: E402
+from app.intake import new_generic_token  # noqa: E402
 from app.pricing import PricingError, validate_rules  # noqa: E402
 
 
@@ -100,57 +101,55 @@ def issue_shop_link(conn, shop_code: str, label: str) -> str:
     return key
 
 
-def _shop_id(cur, shop_code: str):
-    cur.execute("SELECT id FROM ap.shops WHERE code = %s", (shop_code.strip().upper(),))
-    row = cur.fetchone()
-    if row is None:
-        raise SystemExit(f"no shop with code {shop_code}")
-    return row[0]
+def _intake_call(conn, sql: str, args: tuple) -> dict:
+    with conn, conn.cursor() as cur:
+        cur.execute(sql, args)
+        return cur.fetchone()[0]
+
+
+_INTAKE_REFUSALS = {"shop_not_found": "no shop with that code",
+                    "channel_exists": "that WhatsApp number is already tied to a shop (see intake-list)",
+                    "invalid_items": "the phone_number_id is the long number Meta shows for the WhatsApp number (digits only)",
+                    "channel_not_found": "no enabled channel with that id"}
+
+
+def _intake_ok(res: dict) -> dict:
+    if res["result"] != "ok":
+        raise SystemExit(_INTAKE_REFUSALS.get(res["result"], f"refused ({res['result']})"))
+    return res
 
 
 def intake_add_whatsapp(conn, shop_code: str, phone_number_id: str, label: str | None = None) -> str:
-    """Ties a WhatsApp Business number (Meta's phone_number_id, digits) to a shop. Not a secret."""
-    pnid = phone_number_id.strip()
-    if not pnid.isdigit() or len(pnid) > 40:
-        raise SystemExit("the phone_number_id is the long number Meta shows for the WhatsApp number (digits only)")
-    with conn, conn.cursor() as cur:
-        shop_id = _shop_id(cur, shop_code)
-        cur.execute("SELECT 1 FROM ap.intake_channels WHERE kind = 'whatsapp_cloud' AND external_id = %s", (pnid,))
-        if cur.fetchone():
-            raise SystemExit("that WhatsApp number is already tied to a shop (see intake-list)")
-        cur.execute("INSERT INTO ap.intake_channels (shop_id, kind, external_id, label) VALUES (%s, 'whatsapp_cloud', %s, %s) RETURNING id",
-                    (shop_id, pnid, (label or None) and label[:80]))
-        return str(cur.fetchone()[0])
+    """Ties a WhatsApp Business number (Meta's phone_number_id, digits) to a shop. Not a secret. Same SQL function as
+    scripts/ap_remote.py intake-add-whatsapp (through the API)."""
+    res = _intake_call(conn, "SELECT ap.intake_channel_add(%s, 'whatsapp_cloud', %s, NULL, %s)",
+                       (shop_code, phone_number_id.strip(), label))
+    return str(_intake_ok(res)["channel_id"])
 
 
 def intake_add_generic(conn, shop_code: str, label: str | None = None) -> tuple[str, str]:
     """A channel for any other service. Returns (channel id, token); only the token's SHA-256 is stored."""
-    token = "apin_" + secrets.token_hex(32)
-    with conn, conn.cursor() as cur:
-        shop_id = _shop_id(cur, shop_code)
-        cur.execute("INSERT INTO ap.intake_channels (shop_id, kind, token_hash, label) VALUES (%s, 'generic', %s, %s) RETURNING id",
-                    (shop_id, sha256_hex(token), (label or None) and label[:80]))
-        return str(cur.fetchone()[0]), token
+    token = new_generic_token()
+    res = _intake_call(conn, "SELECT ap.intake_channel_add(%s, 'generic', NULL, %s, %s)", (shop_code, sha256_hex(token), label))
+    return str(_intake_ok(res)["channel_id"]), token
 
 
-def intake_list(conn, shop_code: str | None = None):
-    """Every channel, without secrets: id, shop, kind, the WhatsApp phone_number_id, label, on/off, created, messages
-    in the last 7 days (accepted / ignored)."""
-    with conn, conn.cursor() as cur:
-        cur.execute(
-            "SELECT c.id, s.code, c.kind, c.external_id, c.label, c.enabled, c.created_at, "
-            "(SELECT count(*) FROM ap.intake_messages m WHERE m.channel_id = c.id AND m.result = 'accepted' AND m.received_at > now() - interval '7 days'), "
-            "(SELECT count(*) FROM ap.intake_messages m WHERE m.channel_id = c.id AND m.result = 'ignored' AND m.received_at > now() - interval '7 days') "
-            "FROM ap.intake_channels c JOIN ap.shops s ON s.id = c.shop_id WHERE %s::text IS NULL OR s.code = %s ORDER BY s.code, c.created_at",
-            (shop_code and shop_code.strip().upper(), shop_code and shop_code.strip().upper()))
-        return cur.fetchall()
+def intake_list(conn, shop_code: str | None = None) -> list[dict]:
+    """Every channel, without secrets (see ap.intake_channel_list)."""
+    return _intake_ok(_intake_call(conn, "SELECT ap.intake_channel_list(%s)", (shop_code,)))["channels"]
 
 
 def intake_disable(conn, channel_id: str) -> None:
-    with conn, conn.cursor() as cur:
-        cur.execute("UPDATE ap.intake_channels SET enabled = false WHERE id = %s AND enabled", (channel_id,))
-        if cur.rowcount != 1:
-            raise SystemExit("no enabled channel with that id")
+    _intake_ok(_intake_call(conn, "SELECT ap.intake_channel_disable(%s)", (channel_id,)))
+
+
+def render_intake_channels(channels: list[dict]) -> str:
+    """One line per channel; shared with scripts/ap_remote.py."""
+    if not channels:
+        return "no intake channels"
+    return "\n".join("  ".join([c["channel_id"], c["shop_code"], c["kind"], c["phone_number_id"] or "-", c["label"] or "-",
+                                "on" if c["enabled"] else "OFF", str(c["created_at"])[:10],
+                                f"7d: {c['accepted_7d']} accepted, {c['ignored_7d']} ignored"]) for c in channels)
 
 
 def show_pairing(conn, code: str) -> dict:
@@ -214,10 +213,7 @@ def main(argv=None) -> int:
             print("Token (shown once; only its hash is stored; send it as the X-Intake-Token header):")
             print(f"  {token}")
         elif args.cmd == "intake-list":
-            for row in intake_list(conn, args.shop):
-                cid, code_, kind, ext, label, enabled, created, accepted, ignored = row
-                print(cid, code_, kind, ext or "-", label or "-", "on" if enabled else "OFF", created.strftime("%Y-%m-%d"),
-                      f"7d: {accepted} accepted, {ignored} ignored", sep="  ")
+            print(render_intake_channels(intake_list(conn, args.shop)))
         elif args.cmd == "intake-disable":
             intake_disable(conn, args.channel); print("disabled")
         elif args.cmd == "show-pairing":

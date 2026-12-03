@@ -155,6 +155,18 @@ The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `htt
 4. If the old project's environment variables were changed on the old account in the meantime, run `apps\api\.venv\Scripts\python.exe scripts\set_vercel_env.py --keep-maintenance-token` after step 2 (it targets the old project again).
 5. Then resume the 16 November steps below (merge and push the low-CPU branch, migrate 0022, publishable key), reading "the site" as `autoprint-v4.vercel.app`. **`dist\AutoPrintSetup-4.0.8.exe` was built with the new address: rebuild it before installing or releasing** (the source is fixed).
 
+## WhatsApp and third-party intake (H-24, G-45), 3 Dec 2026: built, NOT live
+
+- Branch `wip/2026-12-03-whatsapp-intake` (from `main` 372900b), committed locally, not pushed. Design `docs/INTAKE_DESIGN.md`; founder setup `docs/pilot/WHATSAPP_SETUP.md`; operations RUNBOOK section 10; evidence in the status file, "3 December 2026: WhatsApp and third-party intake". All suites green on the final code.
+- Customers send a PDF to the shop's WhatsApp number; it becomes a job awaiting approval, labelled WhatsApp with name, last 4 digits and caption. AutoPrint never replies (founder: replies cost money). Any other service plugs in through `/v1/intake/generic` with its own token.
+- Migration `0023_intake_channels.sql` is new on this branch. **The payments branch also has a 0023 and 0024**: when payments is merged after this, renumber payments to 0024 and 0025 again.
+
+### Next steps, in order
+1. Founder: add a contact email to `apps/web/public/privacy.html` and read it.
+2. Founder says when to put it live (no WhatsApp account needed; it stays off until the three settings exist). Model: merge to `main`, push, then `appspi\.venv\Scripts\python.exe scriptsp_remote.py migrate` (0023), check `/health/ready`, `/privacy.html`, and that `/v1/intake/whatsapp` answers 404. Optional before WhatsApp: `ap_remote.py intake-add-generic --shop TST001` and send a test PDF with `curl` to prove the path live.
+3. Founder: WhatsApp Business setup per `docs/pilot/WHATSAPP_SETUP.md` (separate phone number recommended), puts the three settings in `.env`; model runs `set_vercel_env.py --keep-maintenance-token` and redeploys; founder connects the number (`ap_remote.py intake-add-whatsapp`) and sends a test PDF.
+4. Shop app 4.0.9 (or next free number) with the WhatsApp label must be built and installed for the label to show; older apps show the job without it.
+
 ## 3 Dec 2026, evening: releasing the low-CPU branch
 
 Founder said to do all pending steps. Tests green after one docstring fix; installer 4.0.8 rebuilt for the original address; payments branch renumbered (0023/0024, app 4.0.9) in worktree `F:\Projects\AutoPrint-V4-payments`. Evidence and open defects: status file, "3 December 2026, evening". Release progress is recorded below this line as it happens.

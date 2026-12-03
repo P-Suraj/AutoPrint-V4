@@ -105,16 +105,19 @@ Do this after step 5 is deployed, because Meta checks the address immediately.
    - **Verify token:** the string from step 4.
    - Click **Verify and save**. A green result means AutoPrint answered correctly.
 3. Under **Webhook fields**, find **messages** and click **Subscribe**. (Only this one field is needed.)
-4. **Put the app in Live mode.** At the top of the app dashboard switch **App mode** from Development to **Live** (on newer dashboards this is **Publish**). Meta: "Make sure your app is in Live mode; some webhooks will not be sent if your app is in Dev mode." Meta may ask for a **Privacy policy URL**, an app icon and a category first (App settings > Basic). **Open item:** the AutoPrint site has no privacy policy page today (checked 3 Dec 2026 by searching the code); one must be published before this step if Meta asks.
+4. **Put the app in Live mode.** At the top of the app dashboard switch **App mode** from Development to **Live** (on newer dashboards this is **Publish**). Meta: "Make sure your app is in Live mode; some webhooks will not be sent if your app is in Dev mode." Meta may ask for a **Privacy policy URL**, an app icon and a category first (App settings > Basic). Use `https://autoprint-v4.vercel.app/privacy.html` (added 3 Dec 2026 on branch `wip/2026-12-03-whatsapp-intake`; it goes live with that branch, after you add a contact email in `apps/web/public/privacy.html`).
    - You do **not** need Meta's App Review: Meta says a developer using the API only for its own business gets Standard Access and does not need App Review.
 5. **Make sure the WhatsApp account is linked to the app for webhooks.** Normally connecting the account in step 2 does this. If no messages arrive in step 8, ask Claude to give you the command that calls `POST /<WABA_ID>/subscribed_apps` with the token (Meta: you must subscribe each WhatsApp account you want webhooks for). The app must be **owned** by your business portfolio, not shared to it.
 
 ## 7. Connect the number to a shop
 
+Before this step the WhatsApp work must be live: ask Claude to merge and deploy branch `wip/2026-12-03-whatsapp-intake` and apply migration 0023 (`ap_remote.py migrate`). Replace `TST001` with the shop's code and the number with your Phone number ID. `intake-list` shows each connected number, on or off, and how many files it accepted or ignored in the last 7 days. To stop a number: `ap_remote.py intake-disable --channel <id from intake-list>`.
+
 Run in PowerShell from `F:\Projects\AutoPrint-V4`:
 
 ```
-<ap_admin intake command — see RUNBOOK>
+appspi\.venv\Scripts\python.exe scriptsp_remote.py intake-add-whatsapp --shop TST001 --phone-number-id 123456789012345 --label "Shop WhatsApp"
+appspi\.venv\Scripts\python.exe scriptsp_remote.py intake-list
 ```
 
 You need the shop's code and the **Phone number ID** from step 2.9 (not the phone number itself).

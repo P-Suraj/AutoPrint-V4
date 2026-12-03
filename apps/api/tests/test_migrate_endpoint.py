@@ -19,7 +19,7 @@ def test_migrate_applies_pending_files_once_and_is_idempotent(tmp_path):
     url = build_database(name)
     c = psycopg2.connect(url); c.autocommit = True
     cur = c.cursor()
-    cur.execute("DROP FUNCTION ap.intake_create_order(text, text, text, text, text)")
+    cur.execute("DROP FUNCTION ap.intake_create_order(text, text, text, text, text, uuid, text)")
     cur.execute("CREATE TABLE ap.schema_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
     for f in MIGRATIONS[:-1]:
         cur.execute("INSERT INTO ap.schema_migrations (id) VALUES (%s)", (f.stem,))
@@ -34,7 +34,7 @@ def test_migrate_applies_pending_files_once_and_is_idempotent(tmp_path):
             assert ok.json()["applied_now"] == [newest]
             again = client.post("/v1/internal/migrate", headers={"X-Maintenance-Token": "m" * 40}).json()
             assert again["applied_now"] == [] and again["applied_total"][-1] == newest
-        cur.execute("SELECT to_regprocedure('ap.intake_create_order(text,text,text,text,text)') IS NOT NULL")
+        cur.execute("SELECT to_regprocedure('ap.intake_create_order(text,text,text,text,text,uuid,text)') IS NOT NULL")
         assert cur.fetchone()[0]                                                  # and the migration really ran again
     finally:
         c.close()

@@ -10,6 +10,8 @@ Rules:
   * a message id is recorded before any work (ap.intake_claim); a message id seen before makes nothing new, so a
     retried webhook never makes a second job
   * only PDFs become jobs; anything else is recorded as ignored with a reason, never with its body
+  * a claim left "processing" by a process that died before it made an order is taken again after 5 minutes
+    (ap.intake_claim); one with an order never is
   * a temporary failure (database, storage, the media server) is raised as `Transient`: the connector answers 5xx so
     the sender retries, and the claim is released first unless a job was already made (then it stays, and a retry
     is a duplicate: a job is never made twice)
@@ -436,7 +438,8 @@ class Intake:
                               page_range=None, rules=rules)
 
         res = db.call("intake_create_order", msg.shop_code, sha256_hex(secrets.token_hex(32)), msg.source,
-                      sender_label(msg.sender_name, msg.sender_ref), clean_text(msg.note, NOTE_CHARS, keep_newlines=True))
+                      sender_label(msg.sender_name, msg.sender_ref), clean_text(msg.note, NOTE_CHARS, keep_newlines=True),
+                      msg.channel_id, msg.message_id)
         self._ok(res)
         p.order_id, p.short_code = res["order_id"], res["short_code"]
 
@@ -468,3 +471,9 @@ class Intake:
         if code == "shop_not_found":                          # ap.create_order says this for a shop that is switched off
             raise Ignore("shop_not_accepting")
         raise Ignore(str(code or "internal_error")[:60])
+
+
+# ------------------------------------------------------------------ founder commands (shared by the API and ap_admin.py)
+def new_generic_token() -> str:
+    """A generic channel's token. Shown once to the founder; only its SHA-256 is stored."""
+    return "apin_" + secrets.token_hex(32)

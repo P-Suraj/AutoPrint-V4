@@ -414,14 +414,16 @@ def test_admin_intake_commands(api_db_url, shop):
     conn = psycopg2.connect(api_db_url)
     try:
         pnid = str(uuid.uuid4().int)[:15]
-        wa_id = ap_admin.intake_add_whatsapp(conn, shop.code, pnid, "counter phone")
+        wa_id = ap_admin.intake_add_whatsapp(conn, shop.code.lower(), pnid, "counter phone")
         with pytest.raises(SystemExit):
             ap_admin.intake_add_whatsapp(conn, shop.code, pnid)
         with pytest.raises(SystemExit):
             ap_admin.intake_add_whatsapp(conn, shop.code, "not-digits")
+        with pytest.raises(SystemExit):
+            ap_admin.intake_add_whatsapp(conn, "ZZZ000", "123")
         gid, token = ap_admin.intake_add_generic(conn, shop.code, "bot")
         rows = ap_admin.intake_list(conn, shop.code)
-        assert {str(r[0]) for r in rows} == {wa_id, gid}
+        assert {r["channel_id"] for r in rows} == {wa_id, gid}
         assert token not in repr(rows) and hashlib.sha256(token.encode()).hexdigest() not in repr(rows)
         with conn.cursor() as cur:
             cur.execute("SELECT token_hash FROM ap.intake_channels WHERE id = %s", (gid,))
@@ -430,6 +432,103 @@ def test_admin_intake_commands(api_db_url, shop):
         ap_admin.intake_disable(conn, gid)
         with pytest.raises(SystemExit):
             ap_admin.intake_disable(conn, gid)
-        assert [r[5] for r in ap_admin.intake_list(conn, shop.code) if str(r[0]) == gid] == [False]
+        assert [r["enabled"] for r in ap_admin.intake_list(conn, shop.code) if r["channel_id"] == gid] == [False]
+        assert "counter phone" in ap_admin.render_intake_channels(rows)
     finally:
         conn.close()
+
+
+@pytest.fixture
+def founder(settings):
+    with TestClient(create_app(replace(settings, maintenance_token="m" * 40))) as c:
+        yield c
+
+
+def test_founder_intake_routes_need_the_token(founder):
+    assert founder.post("/v1/internal/intake-channel", json={"kind": "generic", "shop_code": "X"}).status_code == 401
+    assert founder.get("/v1/internal/intake-channels", headers={"X-Maintenance-Token": "nope"}).status_code == 401
+    assert founder.post(f"/v1/internal/intake-channel/{uuid.uuid4()}/disable").status_code == 401
+
+
+def test_remote_intake_commands_through_the_api(founder, shop, raw_db, monkeypatch, capsys):
+    import ap_remote
+    for attr, value in (("HTTP", founder), ("BASE", ""), ("token", lambda: "m" * 40)):
+        monkeypatch.setattr(ap_remote, attr, value)
+    pnid = str(uuid.uuid4().int)[:15]
+    assert ap_remote.main(["intake-add-whatsapp", "--shop", shop.code.lower(), "--phone-number-id", pnid, "--label", "counter"]) == 0
+    out = capsys.readouterr().out
+    assert f"added for shop {shop.code}" in out
+    with pytest.raises(SystemExit) as again:
+        ap_remote.main(["intake-add-whatsapp", "--shop", shop.code, "--phone-number-id", pnid])
+    assert "409" in str(again.value) and "channel_exists" in str(again.value)
+    with pytest.raises(SystemExit) as unknown:
+        ap_remote.main(["intake-add-generic", "--shop", "ZZZ000"])
+    assert "404" in str(unknown.value)
+
+    assert ap_remote.main(["intake-add-generic", "--shop", shop.code, "--label", "email bot"]) == 0
+    out = capsys.readouterr().out
+    token = out.strip().splitlines()[-1].strip()
+    assert token.startswith("apin_") and len(token) == 69
+    gid = raw_db.one("SELECT id FROM ap.intake_channels WHERE token_hash = %s", (hashlib.sha256(token.encode()).hexdigest(),))
+    assert gid is not None
+
+    # the token works on the generic endpoint, and the list shows the message, never the token or its hash
+    assert post_generic(founder, token, msg_id="r-1").json()["result"] == "accepted"
+    assert ap_remote.main(["intake-list", "--shop", shop.code]) == 0
+    listed = capsys.readouterr().out
+    assert str(gid) in listed and pnid in listed and "email bot" in listed and "7d: 1 accepted, 0 ignored" in listed
+    assert token not in listed and hashlib.sha256(token.encode()).hexdigest() not in listed
+    raw = founder.get("/v1/internal/intake-channels", headers={"X-Maintenance-Token": "m" * 40}).json()
+    assert token not in json.dumps(raw) and "token_hash" not in json.dumps(raw)
+
+    assert ap_remote.main(["intake-disable", "--channel", str(gid)]) == 0
+    assert "is off" in capsys.readouterr().out
+    assert post_generic(founder, token, msg_id="r-2").status_code == 401
+    with pytest.raises(SystemExit) as twice:
+        ap_remote.main(["intake-disable", "--channel", str(gid)])
+    assert "404" in str(twice.value)
+
+
+# ------------------------------------------------------------------ a claim left behind by a process that died
+def test_a_stale_claim_without_an_order_is_taken_again(client, generic, raw_db, shop):
+    cid = generic["id"]
+    assert raw_db.call("intake_claim", cid, "stuck-1") is True
+    assert raw_db.call("intake_claim", cid, "stuck-1") is False                  # fresh: still someone else's
+    raw_db.run("UPDATE ap.intake_messages SET received_at = now() - interval '6 minutes' WHERE channel_id = %s", (cid,))
+    r = post_generic(client, generic["token"], msg_id="stuck-1")                 # the sender's retry
+    assert r.json()["result"] == "accepted"
+    assert message_row(raw_db, cid, "stuck-1") == [("accepted", None, True)]
+    assert len(orders_of(raw_db, shop)) == 1
+
+
+def test_a_claim_with_an_order_or_a_result_is_never_taken_again(client, generic, raw_db, shop):
+    cid = generic["id"]
+    flowless_order = raw_db.call("create_order", shop.code, uuid.uuid4().hex)["order_id"]
+    raw_db.call("intake_claim", cid, "has-order")
+    raw_db.run("UPDATE ap.intake_messages SET order_id = %s WHERE channel_id = %s AND message_id = 'has-order'", (flowless_order, cid))
+    raw_db.run("SELECT ap.intake_record(%s, 'was-ignored', 'ignored', 'file_not_pdf', NULL)", (cid,))
+    raw_db.run("SELECT ap.intake_record(%s, 'was-accepted', 'accepted', NULL, NULL)", (cid,))
+    raw_db.run("UPDATE ap.intake_messages SET received_at = now() - interval '1 hour' WHERE channel_id = %s", (cid,))
+    for mid in ("has-order", "was-ignored", "was-accepted"):
+        assert raw_db.call("intake_claim", cid, mid) is False, mid
+        assert post_generic(client, generic["token"], msg_id=mid).json()["result"] == "duplicate", mid
+    assert orders_of(raw_db, shop) == [("draft", "web", None, None)]           # only the hand-made order
+
+
+def test_the_order_is_noted_on_the_claim_before_the_file_is_stored(client, generic, raw_db, shop, monkeypatch):
+    """A crash after the order exists must leave a claim that is never taken again (it could already be a job)."""
+    from app import storage as st
+
+    def crash(self, key, data):
+        raise RuntimeError("process died here")
+    monkeypatch.setattr(st.LocalStorage, "write", crash)
+    seen = {}
+    real = ik.Intake._record_quietly
+
+    def spy(self, msg, outcome, progress):
+        seen["row"] = raw_db.rows("SELECT result, order_id IS NOT NULL FROM ap.intake_messages WHERE channel_id = %s AND message_id = %s",
+                                  (msg.channel_id, msg.message_id))
+        return real(self, msg, outcome, progress)
+    monkeypatch.setattr(ik.Intake, "_record_quietly", spy)
+    assert post_generic(client, generic["token"], msg_id="crash-1").json()["result"] == "ignored"
+    assert seen["row"] == [("processing", True)]                               # the order was noted on the claim already

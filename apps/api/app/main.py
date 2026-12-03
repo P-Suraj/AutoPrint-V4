@@ -1034,6 +1034,38 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         res = check(db.call("shop_login_create", shop_code, "link", sha256_hex(key), label))
         return {"login_id": res["login_id"], "key": key}
 
+    # ------------------------------------------------------------ founder: intake channels (scripts/ap_remote.py intake-*)
+    @app.post("/v1/internal/intake-channel", include_in_schema=False)
+    def intake_channel_add(body: dict, x_maintenance_token: str = Header("")):
+        """Ties a WhatsApp number (kind "whatsapp_cloud", Meta's phone_number_id) or a new generic channel (kind
+        "generic") to a shop. For a generic channel the server makes the token, returns it once and stores its hash."""
+        require_maintenance_token(x_maintenance_token)
+        check_text(body)
+        kind, label = str(body.get("kind", "")), body.get("label")
+        label = None if label is None else str(label)[:80]
+        token = None
+        if kind == "whatsapp_cloud":
+            res = check(db.call("intake_channel_add", str(body.get("shop_code", "")), kind,
+                                str(body.get("phone_number_id", "")).strip(), None, label))
+        elif kind == "generic":
+            token = ik.new_generic_token()
+            res = check(db.call("intake_channel_add", str(body.get("shop_code", "")), kind, None, sha256_hex(token), label))
+        else:
+            raise ApiException("invalid_request")
+        return {"channel_id": res["channel_id"], "shop_code": res["shop_code"], "kind": kind, **({"token": token} if token else {})}
+
+    @app.get("/v1/internal/intake-channels", include_in_schema=False)
+    def intake_channel_list(shop: Optional[str] = None, x_maintenance_token: str = Header("")):
+        """Every intake channel (or one shop's), without secrets, with the last 7 days' accepted and ignored messages."""
+        require_maintenance_token(x_maintenance_token)
+        return {"channels": check(db.call("intake_channel_list", shop))["channels"]}
+
+    @app.post("/v1/internal/intake-channel/{channel_id}/disable", include_in_schema=False)
+    def intake_channel_disable(channel_id: UUID, x_maintenance_token: str = Header("")):
+        require_maintenance_token(x_maintenance_token)
+        check(db.call("intake_channel_disable", channel_id))
+        return {"channel_id": str(channel_id), "enabled": False}
+
     @app.get("/health", tags=["platform"], operation_id="health")
     def health():
         return {"status": "live", "contract_version": s.CONTRACT_VERSION}
