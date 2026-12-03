@@ -8,6 +8,7 @@ import { YourOrders } from "../orders";
 import { PDF_PROBLEM, PdfPreview, inspectPdf, warmPdfReader, warmPdfReaderWhenIdle, type PdfProblem } from "../preview";
 import { clearDraft, loadDraft, loadSecret, rememberOrder, saveDraft, saveSecret } from "../store";
 import { rememberShop } from "../shopCode";
+import { whatsappLink } from "../whatsapp";
 import { Icon, Segmented, Stepper, Steps, TopBar, fileSize } from "../ui";
 
 const MAX_BYTES = 26_214_400;
@@ -289,6 +290,7 @@ function ShopFlow({ shopCode }: { shopCode: string }) {
   if (!shop) return <main aria-busy="true"><TopBar /><div className="skeleton head-shape" /><div className="skeleton steps-shape" /><div className="skeleton drop-shape" /><p className="sr-only">Loading…</p></main>;
   if (!shop.accepting_orders) return <main><TopBar /><div className="card center"><h1>{shop.name}</h1><p role="alert" className="error">This shop is not taking orders right now.</p><a className="button" href="/">Try another shop code</a></div></main>;
 
+  const waLink = whatsappLink(shop.whatsapp_number, shop.code);
   const percent = progress === null ? null : Math.round(progress * 100);
   const busyText = busy ? `${busy}${percent !== null && percent < 100 ? ` ${percent}%` : ""}` : "";
   const one = picked.length === 1 ? picked[0] : null;
@@ -333,6 +335,7 @@ function ShopFlow({ shopCode }: { shopCode: string }) {
           )}
           {percent !== null && <div className="progress" role="progressbar" aria-label="Upload" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><i style={{ transform: `scaleX(${progress})` }} /></div>}
           {picked.length === 0 && !error && <p className="hint">No app and no account. You see the price before anything is sent.</p>}
+          {picked.length === 0 && waLink && <p className="hint"><a className="wa-link" href={waLink} target="_blank" rel="noopener noreferrer">Or send it on WhatsApp</a></p>}
           {picked.length === 0 && <YourOrders shopCode={shopCode} />}
         </section>
       )}

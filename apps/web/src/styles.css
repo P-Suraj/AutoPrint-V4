@@ -28,6 +28,7 @@ a { color: var(--brand); }
 .center { text-align: center; justify-items: center; }
 .meta, .hint, .estimate { color: var(--muted); font-size: .92rem; }
 .hint { text-align: center; }
+.wa-link { display: inline-block; padding: 10px 8px; margin: -10px 0; font-weight: 600; }
 .foot { color: var(--muted); font-size: .9rem; text-align: center; margin-top: 8px; }
 .error { color: var(--err); font-weight: 600; }
 /* a message that stands by itself on the page gets the same shape as a note; inside a card or the price bar it stays a line */
@@ -304,10 +305,23 @@ main.desk h1 { font-size: 2.1rem; }
 .poster-scan { font-size: 1.6rem; font-weight: 700; margin: 8px 0 20px; }
 .poster ol { text-align: left; max-width: 560px; margin: 0 auto 20px; font-size: 1.15rem; line-height: 1.6; }
 .poster-code { font-size: 1.6rem; margin: 0; }
+.poster-qrs { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin: 0 0 20px; }
+.poster-qrs figure { margin: 0; padding: 0 20px; display: grid; justify-items: center; align-content: start; gap: 8px; }
+.poster-qrs .poster-scan { margin: 0; }
+.poster-wa { border-left: 1px solid var(--line, #d9dde5); }
+.poster-wa figcaption { display: grid; gap: 4px; max-width: 280px; }
+.poster-wa strong { font-size: 1.25rem; }
+.poster-wa span { color: var(--muted); font-size: 1rem; line-height: 1.4; }
+@media (max-width: 560px) {
+  .poster-qrs { grid-template-columns: 1fr; gap: 24px; }
+  .poster-wa { border-left: 0; border-top: 1px solid var(--line, #d9dde5); padding-top: 24px; }
+}
 .poster-hint { background: var(--note); padding: 10px 12px; border-radius: 10px; margin: 0 0 16px; }
 @media print {
   @page { size: A4; margin: 14mm; }
   .no-print { display: none !important; }
   body { background: #fff; }
   .poster { padding: 0; }
+  .poster-qrs { grid-template-columns: 1fr 1fr; gap: 0; }
+  .poster-wa { border-left: 1px solid #ccc; border-top: 0; padding-top: 0; }
 }
