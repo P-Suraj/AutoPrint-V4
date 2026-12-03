@@ -86,8 +86,10 @@ def run_maintenance_once(db: Database, storage: Storage) -> dict:
     swept = db.call("sweep")
     deleted, failed = delete_due_documents(db, storage)
     held_expired, held_failed = ik.expire_held(db, storage)
+    drafts_expired, drafts_failed = ik.expire_drafts(db, storage)
     return {**swept, "documents_deleted": deleted, "documents_failed": failed,
-            "held_expired": held_expired, "held_failed": held_failed}
+            "held_expired": held_expired, "held_failed": held_failed,
+            "drafts_expired": drafts_expired, "drafts_failed": drafts_failed}
 
 
 def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tuple[int, int]:
@@ -112,11 +114,13 @@ def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tu
 def create_app(settings: Optional[Settings] = None, *, contract_only: bool = False, email_auth: Optional[EmailAuth] = None,
                waker: Optional[Waker] = None, intake_transport=None) -> FastAPI:
     """contract_only builds the routes without a database; used to export contracts/openapi.json.
-    intake_transport (tests): an httpx transport that answers the WhatsApp media requests instead of the network."""
+    intake_transport (tests): an httpx transport that answers the WhatsApp media requests and the replies (POST
+    /{phone_number_id}/messages) instead of the network."""
     db: Optional[Database] = None
     storage: Optional[Storage] = None
     intake: Optional[ik.Intake] = None
     media: Optional[ik.WhatsAppMedia] = None
+    replier: Optional[ik.WhatsAppSender] = None
     stop = threading.Event()
 
     if not contract_only:
@@ -129,6 +133,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         intake = ik.Intake(db, storage, waker, settings.limiter_secret, settings.max_upload_bytes)
         if settings.whatsapp_enabled:
             media = ik.WhatsAppMedia(settings.whatsapp_access_token, transport=intake_transport)
+            replier = ik.WhatsAppSender(settings.whatsapp_access_token, transport=intake_transport)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -146,6 +151,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         stop.set()
         if media:
             media.close()
+        if replier:
+            replier.close()
         if db:
             db.close()
 
@@ -506,6 +513,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             try:
                 delete_due_documents(db, storage, limit=10)   # at most once a minute, a few objects
                 ik.expire_held(db, storage, limit=10)         # held WhatsApp files past their hour (H-25)
+                ik.expire_drafts(db, storage, limit=10, purge=False)   # unconfirmed WhatsApp drafts (H-26)
             except Exception as exc:                          # cleanup is retried later; the shop's queue must still arrive
                 log.error("cleanup after poll failed: %s", type(exc).__name__)
         wake = waker.channel(res["shop_code"])
@@ -679,7 +687,9 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         return Response(status_code=204)
 
     # ------------------------------------------------------------ intake connectors (docs/INTAKE_DESIGN.md, app/intake.py)
-    # AutoPrint never replies to the sender. Nothing here logs a body, a caption, a name, a number, a token or a URL.
+    # WhatsApp gets replies (H-26, G-47): sent to the number in the incoming message, held in memory for this request
+    # only, when the message is under 23 h 50 min old and was not seen before. Generic channels never get replies.
+    # Nothing here logs a body, a caption, a name, a number, a token or a URL.
     intake_router = APIRouter(prefix="/v1/intake", tags=["intake"], responses=ERR)
 
     async def read_capped(request: Request, cap: int) -> Optional[bytes]:
@@ -724,25 +734,33 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
 
         def handle() -> bool:
             transient = False
+            try:
+                ik.expire_due(db, storage)                # unconfirmed drafts and held files past their time (H-26)
+            except Exception as exc:                      # the messages still come first
+                log.error("cleanup before webhook failed: %s", type(exc).__name__)
             for m in ik.whatsapp_messages(payload):
                 try:
                     channel = intake.channel_for_phone_number(m.phone_number_id)
                     if channel is None:
                         log.warning("whatsapp message for a number with no channel")
                         continue
-                    if m.type == "text" and channel[1] is None:      # AutoPrint's number: a text may carry a shop code
-                        intake.text(channel[0], m.message_id, m.sender, m.text)
-                        continue
-                    if m.type != "document" or (m.mime_type or "").split(";")[0].strip().lower() != "application/pdf" \
+                    if m.type in ("interactive", "button"):      # Confirm / Change / Cancel
+                        out = intake.tap(channel[0], m.message_id, m.sender, m.button_id)
+                    elif m.type == "text":
+                        out = intake.text(channel[0], m.message_id, m.sender, m.text, channel_shop=channel[1])
+                    elif m.type != "document" or (m.mime_type or "").split(";")[0].strip().lower() != "application/pdf" \
                             or not m.media_id:
-                        intake.ignore(channel[0], m.message_id, "not_pdf" if m.type == "document" else f"type_{m.type}"[:40])
-                        continue
-                    intake.process(ik.Incoming(
-                        channel_id=channel[0], shop_code=channel[1], source="whatsapp", message_id=m.message_id,
-                        fetch=lambda cap, mid=m.media_id: media.fetch(mid, cap), sender_ref=m.sender,
-                        sender_name=m.profile_name, note=m.caption, file_name=m.file_name))
+                        out = intake.ignore(channel[0], m.message_id, "not_pdf" if m.type == "document" else f"type_{m.type}"[:40],
+                                            reply=ik.TEXT_NOT_PDF if m.type in ik.MEDIA_TYPES else None)
+                    else:
+                        out = intake.process(ik.Incoming(
+                            channel_id=channel[0], shop_code=channel[1], source="whatsapp", message_id=m.message_id,
+                            fetch=lambda cap, mid=m.media_id: media.fetch(mid, cap), sender_ref=m.sender,
+                            sender_name=m.profile_name, note=m.caption, file_name=m.file_name))
                 except ik.TRANSIENT_ERRORS:
                     transient = True                      # the others are recorded; their retry is a duplicate
+                    continue
+                replier.send_all(m.phone_number_id, m.sender, out.replies, m.timestamp)
             return transient
 
         if await run_in_threadpool(handle):
@@ -932,6 +950,10 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             storage.delete(key)
             db.one("SELECT ap.mark_document_deleted(%s)", (document_id,))
             n += 1
+        # a deletion request also removes who sent it: the WhatsApp/intake name with the last 4 digits, the caption, and
+        # the confirmed draft that made the order (its sender hash and caption). Its object was the document's, deleted above.
+        db.one("WITH o AS (UPDATE ap.orders SET sender_label = NULL, sender_note = NULL WHERE id = ANY(%s) RETURNING 1), "
+               "d AS (DELETE FROM ap.intake_drafts WHERE order_id = ANY(%s) RETURNING 1) SELECT 1", (ids, ids))
         remaining = db.one("SELECT count(*) FROM ap.documents WHERE order_id = ANY(%s) AND deleted_at IS NULL", (ids,))[0]
         return {"orders_matched": len(orders), "purged": which, "documents_deleted_now": n, "documents_remaining": remaining,
                 "matches": [{"which": i, "created_at": o[1], "status": o[2], "purged_now": i == which}

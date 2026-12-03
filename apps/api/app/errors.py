@@ -105,6 +105,7 @@ SQL_RESULT_MAP: dict[str, str] = {
     "invalid_lease": "invalid_lease",
     "channel_exists": "channel_exists",
     "held_full": "rate_limited",                       # ap.intake_hold_begin: app/intake.py records it as ignored
+    "drafts_full": "rate_limited",                     # ap.intake_draft_begin: app/intake.py records it as ignored
     "channel_not_found": "channel_not_found",
     # The API computes the total itself, so a mismatch means a bug, never a user error.
     "total_mismatch": "internal_error",

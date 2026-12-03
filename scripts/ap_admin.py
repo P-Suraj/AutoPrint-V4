@@ -156,7 +156,12 @@ def render_intake_channels(channels: list[dict]) -> str:
         if not c["shop_code"] or c.get("held_7d"):
             out += (f" ({c['routed_after_hold_7d']} after hold), {c['held_7d']} held ({c['held_now']} waiting, "
                     f"{c['expired_no_code_7d']} expired_no_code), {c['code_texts_7d']} code texts")
-        return out + f", {c['ignored_7d']} ignored"
+        out += f", {c['ignored_7d']} ignored"
+        if c["kind"] == "whatsapp_cloud" or c.get("drafts_7d"):      # H-26: a WhatsApp file is a draft until Confirm
+            out += (f"; drafts {c.get('drafts_7d', 0)} ({c.get('drafts_confirmed_7d', 0)} confirmed, "
+                    f"{c.get('drafts_cancelled_7d', 0)} cancelled, {c.get('drafts_expired_7d', 0)} expired, "
+                    f"{c.get('drafts_open', 0)} open)")
+        return out
     return "\n".join("  ".join([c["channel_id"], c["shop_code"] or "by code", c["kind"], c["phone_number_id"] or "-",
                                 c["label"] or "-", "on" if c["enabled"] else "OFF", str(c["created_at"])[:10], counts(c)])
                      for c in channels)

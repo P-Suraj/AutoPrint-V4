@@ -25,6 +25,14 @@ one valid code). No usable code: the file is validated, stored and held 1 hour (
 code from the same sender in that hour releases the held files to that shop as normal jobs, oldest first (`release`,
 one locked transaction per file, so two deliveries never make two jobs); after the hour the cleanup (`expire_held`)
 deletes the object and records expired_no_code. Channels tied to a shop ignore codes, as before.
+
+WhatsApp conversation with confirmation (H-26, G-47; docs/INTAKE_DESIGN.md "Update 3 Dec 2026 (H-26, G-47)"): on a
+WhatsApp channel a PDF with a known shop becomes a draft (ap.intake_drafts), never a job; the sender gets a summary with
+Confirm / Change / Cancel buttons whose ids carry the draft id. Confirm moves pending|changing -> confirmed in one
+locked statement and makes the order in the same transaction, so two taps never make two jobs. Every method returns the
+replies in `Outcome.replies`; the webhook sends them (WhatsAppSender) to the number in the incoming message, only when
+that message is fresh (`fresh`, under 23 h 50 min) and was not seen before. Generic channels never get replies and keep
+the direct-job flow. Unconfirmed drafts expire (`expire_drafts`) 1 hour after the last prompt, at most 24 hours.
 """
 from __future__ import annotations
 
@@ -33,6 +41,7 @@ import hmac
 import logging
 import re
 import secrets
+import time
 import unicodedata
 import uuid
 from dataclasses import dataclass, field
@@ -44,7 +53,7 @@ import psycopg2.extras
 
 from app.db import Database, PoolBusy, check_text, sha256_hex
 from app.pdf_validation import PdfRejected, validate_pdf
-from app.pricing import MAX_COPIES, PricingError, price_job, validate_rules
+from app.pricing import MAX_COPIES, PricingError, format_rupees, price_job, validate_rules
 
 log = logging.getLogger("autoprint.intake")
 # httpx logs every request's full URL at INFO. The media URL is a signed link: keep it out of the logs even if a host
@@ -59,6 +68,48 @@ SHOP_LIMIT = (300, 3600)               # files per shop per hour from all intake
 NAME_CHARS = 40
 NOTE_CHARS = 200
 HELD_PER_SENDER = 20                   # files one sender may have held (no shop code yet) on one channel
+DRAFTS_PER_SENDER = 20                 # open WhatsApp drafts one sender may have on one channel
+REPLY_WINDOW_SECONDS = 23 * 3600 + 50 * 60   # WhatsApp: free-form replies only inside 24 h; Meta retries for 7 days
+MEDIA_TYPES = frozenset({"image", "video", "audio", "document", "sticker"})   # answered "PDF files only"
+
+# ------------------------------------------------------------------ what AutoPrint says on WhatsApp (H-26, G-47)
+TEXT_SHOP_SET = "You're printing at *{shop}*. Send your PDF. You can add settings like: 2 copies colour both sides pages 1-5."
+TEXT_BAD_CODE = "We couldn't find shop {code}. Check the code on the shop's poster (3 letters and 3 numbers)."
+TEXT_TWO_CODES = "Please send one shop code at a time. Check the code on the shop's poster (3 letters and 3 numbers)."
+TEXT_NO_SHOP = "Send the shop code from the poster (like ABC123), then your PDF."
+TEXT_SEND_PDF = "Send your PDF to print at *{shop}*."
+TEXT_HELD = "Got your PDF. Which shop? Send the code from the poster (like ABC123)."
+TEXT_NOT_PDF = "We can only print PDF files. Please send your file as a PDF."
+TEXT_SENT = "Sent to *{shop}*. Your code is *{code}*: show it at the counter. Pay at the counter."
+TEXT_ALREADY = "Already sent to *{shop}*. Your code is *{code}*."
+TEXT_CHANGE = "Type your settings, for example: 2 copies colour both sides pages 1-5"
+TEXT_UNDERSTOOD = "Here is what we understood:"
+TEXT_CANCELLED = "Cancelled. Nothing was sent to the shop."
+TEXT_EXPIRED = "That file has expired. Please send it again."
+TEXT_TOO_LARGE = "This file is too large ({mb} MB at most). Please send a smaller PDF."
+TEXT_FILE_FAILED = "Something went wrong with this file. Please send it again."
+FILE_REPLIES = {
+    "not_pdf": TEXT_NOT_PDF,
+    "file_not_pdf": TEXT_NOT_PDF,
+    "pdf_unreadable": "We couldn't open this PDF. Please send another PDF.",
+    "pdf_encrypted": "This PDF is locked with a password. Please send a PDF without a password.",
+    "media_unavailable": "We couldn't download this file. Please send it again.",
+    "upload_missing": "We couldn't download this file. Please send it again.",
+    "rate_limited": "You have sent many files in the last hour. Please try again later.",
+    "drafts_full": "You have many files waiting. Tap Confirm or Cancel on them first.",
+    "held_full": "You have many files waiting. Send the code from the poster (like ABC123) first.",
+    "no_rate_card": "This shop has not set its prices yet. Please ask at the counter.",
+    "shop_not_accepting": "This shop is not taking orders right now. Please try again later.",
+}
+TEXT_CONFIRM_FAILED = "Something went wrong. Please tap Confirm again."
+CONFIRM_FAILED = {                     # the draft stays pending: Confirm can be tapped again until it expires
+    "rate_limited": "*{shop}* is busy right now. Please tap Confirm again in a few minutes.",
+    "queue_full": "*{shop}* has too many prints waiting. Please tap Confirm again in a few minutes.",
+    "shop_not_accepting": "*{shop}* is not taking orders right now. Please try again later.",
+    "no_rate_card": "*{shop}* has not set its prices yet. Please ask at the counter.",
+}
+BUTTONS = (("c", "Confirm"), ("h", "Change"), ("x", "Cancel"))      # reply ids "ap:<letter>:<draft uuid>"
+_BUTTON_RE = re.compile(r"ap:([chx]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
 
 
 class Transient(Exception):
@@ -233,6 +284,8 @@ class WhatsAppMessage:
     file_name: Optional[str] = None
     caption: Optional[str] = field(default=None, repr=False)
     text: Optional[str] = field(default=None, repr=False)   # a text message's body: read for a shop code, never kept
+    timestamp: Optional[str] = None                          # when the customer sent it (Unix seconds, as Meta sends it)
+    button_id: Optional[str] = None                          # a reply button's id ("ap:c:<draft id>")
 
 
 def whatsapp_messages(payload: dict) -> list[WhatsAppMessage]:
@@ -258,14 +311,97 @@ def whatsapp_messages(payload: dict) -> list[WhatsAppMessage]:
                 sender = str(m.get("from") or "")
                 kind = str(m.get("type") or "unknown")
                 doc = m.get("document") if kind == "document" and isinstance(m.get("document"), dict) else {}
+                button_id = None
+                if kind == "interactive" and isinstance(m.get("interactive"), dict):
+                    reply = m["interactive"].get("button_reply")
+                    button_id = reply.get("id") if isinstance(reply, dict) else None
+                elif kind == "button" and isinstance(m.get("button"), dict):
+                    button_id = m["button"].get("payload")
                 out.append(WhatsAppMessage(
                     phone_number_id=pnid, message_id=str(m["id"]), sender=sender,
                     profile_name=names.get(sender) or (next(iter(names.values())) if len(names) == 1 else None),
                     type=kind, media_id=str(doc.get("id")) if doc.get("id") else None,
                     mime_type=str(doc.get("mime_type") or "") or None, file_name=doc.get("filename"),
                     caption=doc.get("caption"),
-                    text=(m.get("text") or {}).get("body") if kind == "text" and isinstance(m.get("text"), dict) else None))
+                    text=(m.get("text") or {}).get("body") if kind == "text" and isinstance(m.get("text"), dict) else None,
+                    timestamp=str(m.get("timestamp")) if m.get("timestamp") is not None else None,
+                    button_id=str(button_id)[:200] if button_id else None))
     return out
+
+
+def fresh(timestamp: Optional[str], now: Optional[float] = None) -> bool:
+    """True when a message sent at `timestamp` (Unix seconds) may still get a free-form reply: under 23 h 50 min old.
+    No timestamp, or one that cannot be read: no reply."""
+    try:
+        sent = int(str(timestamp).strip())
+    except (TypeError, ValueError):
+        return False
+    return (time.time() if now is None else now) - sent < REPLY_WINDOW_SECONDS
+
+
+@dataclass
+class Reply:
+    """One message AutoPrint sends back. draft_id: an interactive message with the three buttons for that draft.
+    context: the incoming message id it quotes."""
+    text: str = field(repr=False)
+    draft_id: Optional[str] = None
+    context: Optional[str] = None
+
+
+class WhatsAppSender:
+    """Sends replies with the Cloud API (POST /{phone_number_id}/messages), with the same access token as the media
+    download. `transport` lets tests answer without the network. Logs reason codes only: never the number, the text
+    or the token. A failure is logged and swallowed: it never fails the webhook and the work is never repeated."""
+
+    def __init__(self, access_token: str, transport: Optional[httpx.BaseTransport] = None, timeout: float = 10.0):
+        self._http = httpx.Client(headers={"Authorization": f"Bearer {access_token}"}, transport=transport,
+                                  timeout=httpx.Timeout(timeout, connect=5.0), follow_redirects=False)
+
+    @staticmethod
+    def payload(to: str, reply: Reply) -> dict:
+        body: dict = {"messaging_product": "whatsapp", "recipient_type": "individual", "to": to}
+        if reply.context:
+            body["context"] = {"message_id": reply.context}
+        if reply.draft_id:
+            body["type"] = "interactive"
+            body["interactive"] = {"type": "button", "body": {"text": reply.text[:1024]}, "action": {"buttons": [
+                {"type": "reply", "reply": {"id": f"ap:{k}:{reply.draft_id}", "title": title}} for k, title in BUTTONS]}}
+        else:
+            body["type"] = "text"
+            body["text"] = {"body": reply.text[:4096], "preview_url": False}
+        return body
+
+    def send(self, phone_number_id: str, to: str, reply: Reply) -> bool:
+        if not re.fullmatch(r"[0-9]{1,40}", phone_number_id or "") or not re.fullmatch(r"[0-9]{5,20}", to or ""):
+            log.warning("whatsapp reply not sent: bad_recipient")
+            return False
+        try:
+            r = self._http.post(f"{GRAPH_BASE}/{phone_number_id}/messages", json=self.payload(to, reply))
+        except httpx.HTTPError as exc:
+            log.warning("whatsapp reply not sent: %s", type(exc).__name__)
+            return False
+        if r.status_code >= 300:
+            log.warning("whatsapp reply not sent: HTTP %s", r.status_code)
+            return False
+        return True
+
+    def send_all(self, phone_number_id: str, to: str, replies: list[Reply], timestamp: Optional[str]) -> int:
+        """Sends each reply in order when the incoming message is fresh; returns how many were sent."""
+        if not replies:
+            return 0
+        if not fresh(timestamp):
+            log.info("whatsapp reply skipped: outside_window")
+            return 0
+        sent = 0
+        for reply in replies:
+            try:
+                sent += self.send(phone_number_id, to, reply)
+            except Exception as exc:                   # never fail the webhook over a reply
+                log.error("whatsapp reply not sent: %s", type(exc).__name__)
+        return sent
+
+    def close(self) -> None:
+        self._http.close()
 
 
 class WhatsAppMedia:
@@ -361,9 +497,10 @@ class Incoming:
 
 @dataclass
 class Outcome:
-    result: str                                   # accepted | duplicate | ignored | held
+    result: str                                   # accepted | duplicate | ignored | held | draft | reply
     reason: Optional[str] = None
     order_short_code: Optional[str] = None
+    replies: list[Reply] = field(default_factory=list)   # WhatsApp only; the webhook sends them (never for a duplicate)
 
 
 @dataclass
@@ -372,14 +509,16 @@ class _Progress:
     short_code: Optional[str] = None
     submitted: bool = False
     held: bool = False                            # the file is stored and recorded as held
+    draft_id: Optional[str] = None                # WhatsApp: the file is stored as a draft (recorded as 'draft')
+    summary: Optional[str] = None
 
 
 class _HeldIgnore(Exception):
     """A held file that cannot become a job at the shop its code named (rate limit, queue full, shop off...)."""
 
-    def __init__(self, held_id, reason: str):
+    def __init__(self, held_id, reason: str, message_id: Optional[str] = None, source: Optional[str] = None):
         super().__init__(reason)
-        self.held_id, self.reason = held_id, reason
+        self.held_id, self.reason, self.message_id, self.source = held_id, reason, message_id, source
 
 
 def _fn(cur, fn: str, *args):
@@ -392,14 +531,20 @@ def _fn(cur, fn: str, *args):
 
 def _plan(rate_row, note: Optional[str], page_count: int):
     """(rate card id, the quote item without its document id, total) for a file and its caption, at one shop."""
-    if rate_row is None:
+    rate_id, item, total, _ = _plan_settings(rate_row, parse_caption(note), page_count)
+    return rate_id, item, total
+
+
+def _plan_settings(rate_row, wanted: Caption, page_count: int):
+    """(rate card id, quote item, total, colour asked at a black-and-white shop) for these settings at one shop.
+    rate_row: (rate card id or None, rules, colour enabled, ...) as _RATE_SQL answers it."""
+    if rate_row is None or rate_row[0] is None:
         raise Ignore("no_rate_card")
-    rate_id, rules, color_enabled = rate_row
+    rate_id, rules, color_enabled = rate_row[:3]
     try:
         validate_rules(rules)
     except PricingError:
         raise Ignore("no_rate_card") from None
-    wanted = parse_caption(note)
     color = wanted.color and bool(color_enabled)          # colour asked at a shop without colour: black and white
     try:
         price = price_job(page_count=page_count, copies=wanted.copies, color=color, duplex=wanted.duplex,
@@ -409,11 +554,28 @@ def _plan(rate_row, note: Optional[str], page_count: int):
                           page_range=None, rules=rules)
     item = {"copies": wanted.copies, "color": color, "duplex": wanted.duplex, "page_range": price.page_range,
             "selected_pages": price.selected_pages, "printed_sides": price.printed_sides, "amount_paise": price.amount_paise}
-    return rate_id, item, price.amount_paise
+    return rate_id, item, price.amount_paise, wanted.color and not color
 
 
-_RATE_SQL = ("SELECT r.id, r.rules, s.color_enabled FROM ap.shops s JOIN ap.rate_cards r ON r.shop_id = s.id "
-             "WHERE s.code = %s AND r.retired_at IS NULL")
+# (rate card id or NULL, rules, colour enabled, shop name) of one shop by code
+_RATE_SQL = ("SELECT r.id, r.rules, s.color_enabled, s.name FROM ap.shops s "
+             "LEFT JOIN ap.rate_cards r ON r.shop_id = s.id AND r.retired_at IS NULL WHERE s.code = %s")
+
+
+def draft_summary(shop_name: str, file_name: Optional[str], page_count: int, item: dict, total_paise: int,
+                  bw_only: bool) -> str:
+    """The settings summary sent with the Confirm / Change / Cancel buttons (at most 1024 characters)."""
+    name = (clean_text(file_name, 80) or "Your PDF").replace("*", "")
+    copies = item["copies"]
+    lines = [f"*{name}* ({page_count} page{'' if page_count == 1 else 's'})",
+             f"Shop: *{shop_name}*",
+             f"{copies} cop{'y' if copies == 1 else 'ies'}, {'colour' if item['color'] else 'black and white'}, "
+             f"{'both sides' if item['duplex'] else 'one side'}, "
+             f"{('pages ' + item['page_range']) if item['page_range'] else 'all pages'}",
+             f"Price: {format_rupees(total_paise)}, pay at the counter"]
+    if bw_only:
+        lines.append("This shop prints black and white only.")
+    return "\n".join(lines)[:1024]
 
 
 class Intake:
@@ -434,13 +596,13 @@ class Intake:
                           "WHERE c.kind = 'generic' AND c.token_hash = %s AND c.enabled", (sha256_hex(token),))
         return (str(row[0]), row[1]) if row else None
 
-    def ignore(self, channel_id: str, message_id: str, reason: str) -> Outcome:
-        """Records a message that is not a job (a text, a photo, a Word file). Seen before: a duplicate."""
+    def ignore(self, channel_id: str, message_id: str, reason: str, reply: Optional[str] = None) -> Outcome:
+        """Records a message that is not a job (a photo, a Word file). Seen before: a duplicate (and no reply)."""
         if not self.db.call_scalar("intake_claim", channel_id, message_id):
             return Outcome("duplicate")
         self.db.one("SELECT ap.intake_record(%s, %s, 'ignored', %s, NULL)", (channel_id, message_id, reason))
         log.info("intake ignored %s", reason)
-        return Outcome("ignored", reason)
+        return Outcome("ignored", reason, replies=[Reply(reply, context=message_id)] if reply else [])
 
     # -- shop codes (H-25, G-46) ---------------------------------------------
     def code_in(self, text: Optional[str]) -> tuple[Optional[str], Optional[str]]:
@@ -458,58 +620,89 @@ class Intake:
             return None
         return self.db.one("SELECT ap.intake_sender_shop_get(%s, %s)", (channel_id, sender))[0]
 
-    def text(self, channel_id: str, message_id: str, sender_ref: Optional[str], body: Optional[str]) -> Outcome:
-        """A text message on a channel with no shop. Exactly one valid code: it becomes the sender's shop for 1 hour
-        and the sender's held files go there. Anything else is recorded as ignored. The body is never stored or
-        logged; a retried delivery of a code text releases again (harmless), so a release cut short is finished."""
+    def shop_name(self, shop_code: Optional[str]) -> str:
+        row = self.db.one("SELECT name FROM ap.shops WHERE code = %s", (shop_code,)) if shop_code else None
+        return row[0] if row else "the shop"
+
+    def _bad_code_text(self, text: Optional[str]) -> str:
+        """The reply to a code that cannot be used: names the first code that is no usable shop; two usable codes at
+        once get "one shop code at a time"."""
+        candidates = list(dict.fromkeys(code_candidates(text)))
+        valid = {r[0] for r in self.db.rows("SELECT code FROM ap.shops WHERE code = ANY(%s) AND is_active", (candidates,))}
+        unknown = [c for c in candidates if c not in valid]
+        return TEXT_BAD_CODE.format(code=unknown[0]) if unknown else TEXT_TWO_CODES
+
+    def text(self, channel_id: str, message_id: str, sender_ref: Optional[str], body: Optional[str],
+             channel_shop: Optional[str] = None) -> Outcome:
+        """A WhatsApp text. channel_shop None: AutoPrint's own number, where a text may carry a shop code. In order:
+        exactly one valid code (routed channel): it becomes the sender's shop for 1 hour, the sender's held files become
+        drafts, and the sender is told the shop; a draft of this sender waiting for typed settings (Change): the text is
+        read as settings for the most recent one; a code that cannot be used: the remembered shop is forgotten; anything
+        else: "send your PDF" (shop known) or "send the shop code". The body is never stored or logged."""
+        routed = channel_shop is None
         sender = sender_hash(self.secret, sender_ref) if sender_ref else None
-        code, _ = self.code_in(body)
+        code, _ = self.code_in(body) if routed else (None, body)
         if not self.db.call_scalar("intake_claim", channel_id, message_id):
-            if code and sender:
-                self._release_or_raise(channel_id, sender, code)
-            return Outcome("duplicate")
-        if not code or not sender:
-            bad = bool(sender and code_candidates(body))  # looked like a code but cannot be used: forget the old shop
-            if bad:
-                self.db.call_scalar("intake_sender_shop_clear", channel_id, sender)
-            reason = "unusable_code" if bad else "type_text"
-            self.db.one("SELECT ap.intake_record(%s, %s, 'ignored', %s, NULL)", (channel_id, message_id, reason))
-            log.info("intake ignored %s", reason)
-            return Outcome("ignored", reason)
+            out = Outcome("duplicate")
+            if code and sender:                       # finish a release cut short (new drafts get their summary)
+                self._release_or_raise(channel_id, sender, code, out.replies)
+            return out
+        replies: list[Reply] = []
         try:
-            self.db.call_scalar("intake_sender_shop_set", channel_id, sender, code)
-            self.db.one("SELECT ap.intake_record(%s, %s, 'ignored', 'shop_code', NULL)", (channel_id, message_id))
+            changing = self._changing(channel_id, sender) if sender else None
+            if code and sender:
+                self.db.call_scalar("intake_sender_shop_set", channel_id, sender, code)
+                result, reason = "ignored", "shop_code"
+                replies.append(Reply(TEXT_SHOP_SET.format(shop=self.shop_name(code))))
+            elif changing:
+                result, reason = "reply", "settings_text"
+                replies.append(self._apply_settings(changing, body))
+            elif routed and sender and code_candidates(body):   # looked like a code but cannot be used: forget the old shop
+                self.db.call_scalar("intake_sender_shop_clear", channel_id, sender)
+                result, reason = "ignored", "unusable_code"
+                replies.append(Reply(self._bad_code_text(body)))
+            else:
+                result, reason = "ignored", "type_text"
+                shop = channel_shop or self.current_shop(channel_id, sender)
+                replies.append(Reply(TEXT_SEND_PDF.format(shop=self.shop_name(shop)) if shop else TEXT_NO_SHOP))
+            self.db.one("SELECT ap.intake_record(%s, %s, %s, %s, NULL)", (channel_id, message_id, result, reason))
         except TRANSIENT_ERRORS:
             try:
                 self.db.call_scalar("intake_release", channel_id, message_id)
             except Exception as exc:
                 log.error("intake claim not released: %s", type(exc).__name__)
             raise Transient() from None
-        log.info("intake text set a shop")
-        self._release_or_raise(channel_id, sender, code)
-        return Outcome("ignored", "shop_code")
+        log.info("intake text %s", reason)
+        if code and sender:
+            self._release_or_raise(channel_id, sender, code, replies)
+        return Outcome(result, reason, replies=replies)
 
     # -- one file ------------------------------------------------------------
     def process(self, msg: Incoming) -> Outcome:
         routed = msg.shop_code is None
+        wa = msg.source == "whatsapp"                 # WhatsApp: a draft and a summary, never a job before Confirm
         sender = sender_hash(self.secret, msg.sender_ref) if msg.sender_ref else None
         code, note = self.code_in(msg.note) if routed else (None, msg.note)
         if not self.db.call_scalar("intake_claim", msg.channel_id, msg.message_id):
             row = self.db.one("SELECT o.short_code FROM ap.intake_messages m LEFT JOIN ap.orders o ON o.id = m.order_id "
                               "WHERE m.channel_id = %s AND m.message_id = %s", (msg.channel_id, msg.message_id[:200]))
+            out = Outcome("duplicate", order_short_code=row[0] if row else None)
             if routed and code and sender:            # a retry after a release that was cut short
-                self._release_or_raise(msg.channel_id, sender, code)
-            return Outcome("duplicate", order_short_code=row[0] if row else None)
+                self._release_or_raise(msg.channel_id, sender, code, out.replies)
+            return out
         progress = _Progress()
+        unusable = routed and code is None and bool(code_candidates(msg.note))
         try:
             try:
-                unusable = routed and code is None and bool(code_candidates(msg.note))
                 if unusable and sender:               # a code was meant but cannot be used: never the earlier shop
                     self.db.call_scalar("intake_sender_shop_clear", msg.channel_id, sender)
                 elif routed and code and sender:      # a code with the file is remembered like a code text (1 hour)
                     self.db.call_scalar("intake_sender_shop_set", msg.channel_id, sender, code)
                 target = msg.shop_code or code or (None if unusable else self.current_shop(msg.channel_id, sender))
-                if target:
+                if target and wa:
+                    self._draft(msg, target, note, sender, progress)
+                    outcome = Outcome("draft")
+                elif target:
                     self._work(msg, target, note, sender, progress)
                     outcome = Outcome("accepted", order_short_code=progress.short_code)
                 else:
@@ -522,7 +715,7 @@ class Intake:
                 self._record_quietly(msg, Outcome("accepted"), progress)
                 return Outcome("accepted", order_short_code=progress.short_code)
             log.error("intake failed for now (%s); the sender will retry", type(exc).__name__)
-            try:                                      # a held row not yet stored is left to the cleanup (expire_held)
+            try:                                      # a held or draft row not yet stored is left to the cleanup
                 self.db.call_scalar("intake_release", msg.channel_id, msg.message_id)
             except Exception as release_exc:          # the claim stays "processing": the retry is answered duplicate
                 log.error("intake claim not released: %s", type(release_exc).__name__)
@@ -530,17 +723,38 @@ class Intake:
         except Exception as exc:                      # a bug: record it, so the sender does not retry for days
             log.error("intake error %s", type(exc).__name__)
             outcome = Outcome("accepted", order_short_code=progress.short_code) if progress.submitted \
-                else Outcome("held", "no_code") if progress.held else Outcome("ignored", "internal_error")
-        if outcome.result != "held":                  # ap.intake_hold_stored recorded a held file already
+                else Outcome("draft") if progress.draft_id else Outcome("held", "no_code") if progress.held \
+                else Outcome("ignored", "internal_error")
+        if outcome.result not in ("held", "draft"):   # ap.intake_hold_stored / intake_draft_stored recorded those
             self._record_quietly(msg, outcome, progress)
         log.info("intake %s %s %s", msg.source, outcome.result, outcome.reason or "-")
+        if wa:
+            outcome.replies = self._file_replies(msg, outcome, progress, unusable)
         if routed and sender:
             # A valid code in this caption releases the sender's held files to that shop. A file just held is
             # released at once when the sender's shop was set meanwhile (a code text that crossed with this file).
             later = code or (self.current_shop(msg.channel_id, sender) if outcome.result == "held" else None)
             if later:
-                self._release_or_raise(msg.channel_id, sender, later)
+                n = len(outcome.replies)
+                self._release_or_raise(msg.channel_id, sender, later, outcome.replies)
+                if outcome.result == "held" and len(outcome.replies) > n:
+                    outcome.replies = outcome.replies[n:]     # the file just held has its summary now: no "which shop?"
         return outcome
+
+    def _file_error(self, reason: Optional[str]) -> str:
+        if reason == "file_too_large":
+            return TEXT_TOO_LARGE.format(mb=self.max_bytes // (1024 * 1024))
+        return FILE_REPLIES.get(reason or "", TEXT_FILE_FAILED)
+
+    def _file_replies(self, msg: Incoming, outcome: Outcome, p: _Progress, unusable: bool) -> list[Reply]:
+        if outcome.result == "draft" and p.summary:
+            return [Reply(p.summary, draft_id=p.draft_id, context=msg.message_id)]
+        if outcome.result == "held":
+            text = (self._bad_code_text(msg.note) + "\n" + TEXT_HELD) if unusable else TEXT_HELD
+            return [Reply(text, context=msg.message_id)]
+        if outcome.result == "ignored":
+            return [Reply(self._file_error(outcome.reason), context=msg.message_id)]
+        return []
 
     def _record_quietly(self, msg: Incoming, outcome: Outcome, progress: _Progress) -> None:
         try:
@@ -600,6 +814,166 @@ class Intake:
         p.submitted = True
         self.waker.send(shop_code)
 
+    # -- drafts (H-26, G-47) -------------------------------------------------
+    def _draft(self, msg: Incoming, shop_code: str, note: Optional[str], sender: Optional[str], p: _Progress) -> None:
+        """A WhatsApp PDF for a known shop: validated, stored, and kept as a draft with the caption's settings until
+        the sender confirms. The row is written before the object (stored = false), as for held files."""
+        if not sender:
+            raise Ignore("no_code")
+        data, info = self._fetch_valid(msg, sender)
+        shop_row = self.db.one(_RATE_SQL, (shop_code,))
+        _, item, total, bw_only = _plan_settings(shop_row, parse_caption(note), info.page_count)
+        key = f"drafts/{uuid.uuid4().hex}.pdf"
+        res = self.db.call("intake_draft_begin", msg.channel_id, msg.message_id, sender,
+                           sender_label(msg.sender_name, msg.sender_ref), shop_code, msg.source, key,
+                           clean_text(msg.file_name, 255), len(data), info.page_count, hashlib.sha256(data).hexdigest(),
+                           item["copies"], item["color"], item["duplex"], item["page_range"],
+                           clean_text(note, NOTE_CHARS, keep_newlines=True), DRAFTS_PER_SENDER)
+        if res.get("result") == "drafts_full":
+            raise Ignore("drafts_full")
+        self._ok(res)
+        self.storage.write(key, data)
+        self.db.one("SELECT ap.intake_draft_stored(%s)", (res["draft_id"],))
+        p.draft_id = str(res["draft_id"])
+        p.summary = draft_summary(shop_row[3], msg.file_name, info.page_count, item, total, bw_only)
+
+    def _changing(self, channel_id: str, sender: str) -> Optional[str]:
+        """This sender's most recent draft waiting for typed settings, or None."""
+        row = self.db.one("SELECT id FROM ap.intake_drafts WHERE channel_id = %s AND sender_hash = %s AND state = 'changing' "
+                          "AND stored AND expires_at > now() ORDER BY prompt_at DESC, created_at DESC LIMIT 1",
+                          (channel_id, sender))
+        return str(row[0]) if row else None
+
+    def _apply_settings(self, draft_id: str, body: Optional[str]) -> Reply:
+        """Typed settings after Change: read with the caption parser (anything not understood keeps its default), the
+        draft is pending again with a new prompt time, and the sender gets what was understood with the buttons."""
+        row = self.db.one("SELECT d.page_count, d.file_name, d.message_id, s.code FROM ap.intake_drafts d "
+                          "JOIN ap.shops s ON s.id = d.shop_id WHERE d.id = %s", (draft_id,))
+        shop_row = self.db.one(_RATE_SQL, (row[3],))
+        try:
+            _, item, total, bw_only = _plan_settings(shop_row, parse_caption(body), row[0])
+        except Ignore as exc:
+            return Reply(self._file_error(exc.reason))
+        done = self.db.one(
+            "UPDATE ap.intake_drafts SET copies = %s, color = %s, duplex = %s, page_range = %s, note = %s, state = 'pending', "
+            "prompt_at = now(), expires_at = least(now() + interval '1 hour', created_at + interval '24 hours') "
+            "WHERE id = %s AND state = 'changing' AND expires_at > now() RETURNING id",
+            (item["copies"], item["color"], item["duplex"], item["page_range"],
+             clean_text(body, NOTE_CHARS, keep_newlines=True), draft_id))
+        if not done:
+            return Reply(TEXT_EXPIRED)
+        summary = draft_summary(shop_row[3], row[1], row[0], item, total, bw_only)
+        return Reply(TEXT_UNDERSTOOD + "\n" + summary, draft_id=draft_id, context=row[2])
+
+    def tap(self, channel_id: str, message_id: str, sender_ref: Optional[str], button_id: Optional[str]) -> Outcome:
+        """A Confirm / Change / Cancel tap. Only the sender of the draft may act on it; a tap on an expired, cancelled,
+        unknown or someone else's draft is answered "expired". Seen before: nothing, no reply."""
+        sender = sender_hash(self.secret, sender_ref) if sender_ref else None
+        if not self.db.call_scalar("intake_claim", channel_id, message_id):
+            return Outcome("duplicate")
+        m = _BUTTON_RE.fullmatch(button_id or "")
+        action = {"c": "confirm", "h": "change", "x": "cancel"}[m.group(1)] if m else "unknown"
+        try:
+            if not m or not sender:
+                replies = [Reply(TEXT_EXPIRED)]
+            elif action == "confirm":
+                replies = self._confirm(channel_id, sender, m.group(2))
+            elif action == "change":
+                replies = self._change(channel_id, sender, m.group(2))
+            else:
+                replies = self._cancel(channel_id, sender, m.group(2))
+            self.db.one("SELECT ap.intake_record(%s, %s, 'reply', %s, NULL)", (channel_id, message_id, f"tap_{action}"))
+        except TRANSIENT_ERRORS:
+            # A confirm that committed before this is safe: the retry finds the draft confirmed ("already sent").
+            try:
+                self.db.call_scalar("intake_release", channel_id, message_id)
+            except Exception as exc:
+                log.error("intake claim not released: %s", type(exc).__name__)
+            raise Transient() from None
+        log.info("intake tap %s", action)
+        return Outcome("reply", f"tap_{action}", replies=replies)
+
+    def _state_reply(self, channel_id: str, sender: str, draft_id: str) -> Reply:
+        """The answer to a tap that changed nothing: "already sent" (with the code) for this sender's confirmed draft,
+        else "expired"."""
+        row = self.db.one("SELECT d.state, d.channel_id::text = %s AND d.sender_hash = %s, s.name, o.short_code "
+                          "FROM ap.intake_drafts d JOIN ap.shops s ON s.id = d.shop_id "
+                          "LEFT JOIN ap.orders o ON o.id = d.order_id WHERE d.id = %s", (str(channel_id), sender, draft_id))
+        if row and row[0] == "confirmed" and row[1] and row[3]:
+            return Reply(TEXT_ALREADY.format(shop=row[2], code=row[3]))
+        return Reply(TEXT_EXPIRED)
+
+    def _confirm(self, channel_id: str, sender: str, draft_id: str) -> list[Reply]:
+        """One transaction: the UPDATE moves the draft pending|changing -> confirmed (it locks the row, so a second tap
+        waits and then finds it confirmed), then the order is made from the stored object exactly as for a held file
+        (create order, register and finalize the document, quote with the draft's settings, submit). Any refusal rolls
+        it all back: the draft stays pending and Confirm can be tapped again."""
+        seen: dict = {}
+
+        def work(cur):
+            cur.execute("UPDATE ap.intake_drafts SET state = 'confirmed' WHERE id = %s AND channel_id = %s AND sender_hash = %s "
+                        "AND state IN ('pending', 'changing') AND stored AND expires_at > now() "
+                        "RETURNING message_id, sender_label, note, file_name, source, object_key, byte_size, page_count, sha256, "
+                        "copies, color, duplex, page_range, shop_id", (draft_id, channel_id, sender))
+            row = cur.fetchone()
+            if row is None:
+                return None
+            mid, label, note, fname, source, key, size, pages, sha, copies, color, duplex, prange, shop_id = row
+            cur.execute("SELECT r.id, r.rules, s.color_enabled, s.name, s.code FROM ap.shops s LEFT JOIN ap.rate_cards r "
+                        "ON r.shop_id = s.id AND r.retired_at IS NULL WHERE s.id = %s", (shop_id,))
+            shop_row = cur.fetchone()
+            seen["shop"], code = shop_row[3], shop_row[4]
+            if not self._hit(self._shop_bucket(code), SHOP_LIMIT):
+                raise Ignore("rate_limited")
+            rate_id, item, total, _ = _plan_settings(shop_row, Caption(copies, color, duplex, prange), pages)
+            res = _fn(cur, "intake_create_order", code, sha256_hex(secrets.token_hex(32)), source, label, note, channel_id, mid)
+            self._ok(res)
+            order_id = res["order_id"]
+            doc = _fn(cur, "register_document", order_id, fname or "whatsapp.pdf", size, key)
+            self._ok(doc)
+            self._ok(_fn(cur, "finalize_document", doc["document_id"], sha, size, pages))
+            quote = _fn(cur, "create_quote", order_id, [{"document_id": str(doc["document_id"]), **item}], total, rate_id)
+            self._ok(quote)
+            self._ok(_fn(cur, "submit_order", order_id, quote["quote_id"]))
+            cur.execute("UPDATE ap.intake_drafts SET order_id = %s WHERE id = %s", (order_id, draft_id))
+            cur.execute("UPDATE ap.intake_messages SET result = 'accepted', order_id = %s WHERE channel_id = %s AND message_id = %s",
+                        (order_id, channel_id, mid))
+            return code, shop_row[3], res["short_code"]
+
+        try:
+            out = self.db.transaction(work)
+        except Ignore as exc:
+            log.info("intake confirm refused %s", exc.reason)
+            return [Reply(CONFIRM_FAILED.get(exc.reason, TEXT_CONFIRM_FAILED).format(shop=seen.get("shop", "The shop")))]
+        if out is None:
+            return [self._state_reply(channel_id, sender, draft_id)]
+        self.waker.send(out[0])
+        log.info("intake whatsapp confirmed")
+        return [Reply(TEXT_SENT.format(shop=out[1], code=out[2]))]
+
+    def _change(self, channel_id: str, sender: str, draft_id: str) -> list[Reply]:
+        row = self.db.one("UPDATE ap.intake_drafts SET state = 'changing', prompt_at = now(), "
+                          "expires_at = least(now() + interval '1 hour', created_at + interval '24 hours') "
+                          "WHERE id = %s AND channel_id = %s AND sender_hash = %s AND state IN ('pending', 'changing') "
+                          "AND stored AND expires_at > now() RETURNING id", (draft_id, channel_id, sender))
+        return [Reply(TEXT_CHANGE)] if row else [self._state_reply(channel_id, sender, draft_id)]
+
+    def _cancel(self, channel_id: str, sender: str, draft_id: str) -> list[Reply]:
+        """The object is deleted, then the draft is marked cancelled (row locked, so a Confirm cannot cross it)."""
+        def work(cur):
+            cur.execute("SELECT object_key FROM ap.intake_drafts WHERE id = %s AND channel_id = %s AND sender_hash = %s "
+                        "AND state IN ('pending', 'changing') AND stored AND expires_at > now() FOR UPDATE",
+                        (draft_id, channel_id, sender))
+            row = cur.fetchone()
+            if row is None:
+                return False
+            self.storage.delete(row[0])
+            cur.execute("UPDATE ap.intake_drafts SET state = 'cancelled' WHERE id = %s", (draft_id,))
+            return True
+        if self.db.transaction(work):
+            return [Reply(TEXT_CANCELLED)]
+        return [self._state_reply(channel_id, sender, draft_id)]
+
     # -- held files (H-25, G-46) ---------------------------------------------
     def _hold(self, msg: Incoming, note: Optional[str], sender: Optional[str], p: _Progress) -> None:
         """No usable code: validate and store the file with no order, for 1 hour. The row is written before the
@@ -619,44 +993,72 @@ class Intake:
         self.db.one("SELECT ap.intake_hold_stored(%s)", (res["held_id"],))
         p.held = True
 
-    def _release_or_raise(self, channel_id: str, sender: str, shop_code: str) -> int:
+    def _release_or_raise(self, channel_id: str, sender: str, shop_code: str, replies: Optional[list] = None) -> int:
         try:
-            return self.release(channel_id, sender, shop_code)
+            return self.release(channel_id, sender, shop_code, replies)
         except TRANSIENT_ERRORS:
             log.error("intake release failed for now; the sender's retry finishes it")
             raise Transient() from None
 
-    def release(self, channel_id: str, sender: str, shop_code: str) -> int:
-        """Turns every file this sender has held on this channel into a job at `shop_code`, oldest first, each with
-        its own caption's settings. Each file is one transaction that locks its row (SKIP LOCKED), makes the order,
-        document, quote and submission from the stored object, and deletes the row: two releases running at once
-        never make two jobs from one file. A file the shop cannot take is deleted and recorded as ignored."""
-        made, skip = 0, []
+    def release(self, channel_id: str, sender: str, shop_code: str, replies: Optional[list] = None) -> int:
+        """Gives every file this sender has held on this channel to `shop_code`, oldest first, each with its own
+        caption's settings: a WhatsApp file becomes a draft (its summary is appended to `replies`), any other a job.
+        Each file is one transaction that locks its row (SKIP LOCKED) and deletes it: two releases running at once
+        never take one file twice. A file the shop cannot take is deleted and recorded as ignored."""
+        made, jobs, skip = 0, 0, []
         while True:
             try:
-                short = self.db.transaction(lambda cur: self._release_one(cur, channel_id, sender, shop_code, skip))
+                out = self.db.transaction(lambda cur: self._release_one(cur, channel_id, sender, shop_code, skip))
             except _HeldIgnore as exc:
                 skip.append(str(exc.held_id))
                 self._drop_held(exc.held_id, exc.reason)
+                if replies is not None and exc.source == "whatsapp":
+                    replies.append(Reply(self._file_error(exc.reason), context=exc.message_id))
                 continue
-            if short is None:
+            if out is None:
                 break
             made += 1
+            kind, reply = out
+            if kind == "job":
+                jobs += 1
+            elif reply is not None and replies is not None:
+                replies.append(reply)
         if made:
             log.info("intake released %s held file(s)", made)
+        if jobs:
             self.waker.send(shop_code)
         return made
 
-    def _release_one(self, cur, channel_id: str, sender: str, shop_code: str, skip: list[str]) -> Optional[str]:
-        cur.execute("SELECT id, message_id, sender_label, note, file_name, source, object_key, byte_size, page_count, sha256 "
-                    "FROM ap.intake_held WHERE channel_id = %s AND sender_hash = %s AND stored AND expires_at > now() "
+    def _release_one(self, cur, channel_id: str, sender: str, shop_code: str, skip: list[str]):
+        cur.execute("SELECT id, message_id, sender_label, note, file_name, source, object_key, byte_size, page_count, sha256, "
+                    "received_at FROM ap.intake_held WHERE channel_id = %s AND sender_hash = %s AND stored AND expires_at > now() "
                     "AND NOT (id = ANY(%s::uuid[])) ORDER BY received_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
                     (channel_id, sender, skip))
         row = cur.fetchone()
         if row is None:
             return None
-        hid, mid, label, note, fname, source, key, size, pages, sha = row
+        hid, mid, label, note, fname, source, key, size, pages, sha, received = row
         try:
+            if source == "whatsapp":
+                cur.execute(_RATE_SQL, (shop_code,))
+                shop_row = cur.fetchone()
+                _, item, total, bw_only = _plan_settings(shop_row, parse_caption(note), pages)
+                cur.execute(
+                    "INSERT INTO ap.intake_drafts (channel_id, message_id, sender_hash, sender_label, shop_id, source, object_key, "
+                    "file_name, byte_size, page_count, sha256, copies, color, duplex, page_range, note, stored, created_at, expires_at) "
+                    "SELECT %s, %s, %s, %s, s.id, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, true, %s, "
+                    "least(now() + interval '1 hour', %s::timestamptz + interval '24 hours') FROM ap.shops s "
+                    "WHERE s.code = %s AND s.is_active RETURNING id",
+                    (channel_id, mid, sender, label, source, key, fname, size, pages, sha, item["copies"], item["color"],
+                     item["duplex"], item["page_range"], note, received, received, shop_code))
+                made = cur.fetchone()
+                if made is None:
+                    raise Ignore("shop_not_accepting")
+                cur.execute("DELETE FROM ap.intake_held WHERE id = %s", (hid,))       # the object now belongs to the draft
+                cur.execute("UPDATE ap.intake_messages SET result = 'draft', reason = 'routed_after_hold' "
+                            "WHERE channel_id = %s AND message_id = %s", (channel_id, mid))
+                return "draft", Reply(draft_summary(shop_row[3], fname, pages, item, total, bw_only), draft_id=str(made[0]),
+                                      context=mid)
             if not self._hit(self._shop_bucket(shop_code), SHOP_LIMIT):
                 raise Ignore("rate_limited")
             cur.execute(_RATE_SQL, (shop_code,))
@@ -673,10 +1075,10 @@ class Intake:
             self._ok(quote)
             self._ok(_fn(cur, "submit_order", order_id, quote["quote_id"]))
         except Ignore as exc:
-            raise _HeldIgnore(hid, exc.reason) from None
+            raise _HeldIgnore(hid, exc.reason, mid, source) from None
         cur.execute("DELETE FROM ap.intake_held WHERE id = %s", (hid,))       # the object now belongs to the document
         cur.execute("SELECT ap.intake_record(%s, %s, 'accepted', 'routed_after_hold', %s)", (channel_id, mid, order_id))
-        return res["short_code"]
+        return "job", None
 
     def _drop_held(self, held_id, reason: str) -> None:
         def work(cur):
@@ -746,6 +1148,59 @@ def expire_held(db: Database, storage, limit: int = 100) -> tuple[int, int]:
     except Exception as exc:
         log.error("could not forget expired sender shops: %s", type(exc).__name__)
     return expired, failed
+
+
+def expire_drafts(db: Database, storage, limit: int = 100, purge: bool = True) -> tuple[int, int]:
+    """Unconfirmed WhatsApp drafts past expires_at (1 hour after the last prompt, at most 24 hours after arrival): the
+    object is deleted, then the draft is marked expired (one transaction per draft, row locked, so a draft being
+    confirmed is never touched). Nothing is sent to the sender. A draft whose object cannot be deleted is left for the
+    next run. purge: also remove draft rows in a final state older than 30 days. Returns (expired, failed)."""
+    expired = failed = 0
+    skip: list[str] = []
+    for _ in range(limit):
+        current: dict = {}
+
+        def work(cur):
+            cur.execute("SELECT id, object_key FROM ap.intake_drafts WHERE state IN ('pending', 'changing') AND expires_at <= now() "
+                        "AND NOT (id = ANY(%s::uuid[])) ORDER BY expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED", (skip,))
+            row = cur.fetchone()
+            if row is None:
+                return False
+            current["id"] = str(row[0])
+            storage.delete(row[1])
+            cur.execute("UPDATE ap.intake_drafts SET state = 'expired' WHERE id = %s", (row[0],))
+            return True
+
+        try:
+            if not db.transaction(work):
+                break
+            expired += 1
+        except Exception as exc:
+            failed += 1
+            log.error("could not delete draft file %s: %s", current.get("id", "?"), type(exc).__name__)
+            if "id" not in current:
+                break
+            skip.append(current["id"])
+    if purge:
+        try:
+            db.one("WITH gone AS (DELETE FROM ap.intake_drafts WHERE state IN ('confirmed', 'cancelled', 'expired') "
+                   "AND created_at < now() - interval '30 days' RETURNING 1) SELECT count(*) FROM gone")
+        except Exception as exc:
+            log.error("could not remove old drafts: %s", type(exc).__name__)
+    if expired:
+        log.info("intake drafts expired %s", expired)
+    return expired, failed
+
+
+def expire_due(db: Database, storage, limit: int = 5) -> None:
+    """The cleanup run at the start of each WhatsApp webhook, so it does not depend on the scheduled job: one cheap
+    query, and the expiry itself only when something is due."""
+    due = db.one("SELECT EXISTS (SELECT 1 FROM ap.intake_drafts WHERE state IN ('pending', 'changing') AND expires_at <= now()), "
+                 "EXISTS (SELECT 1 FROM ap.intake_held WHERE expires_at <= now())")
+    if due and due[0]:
+        expire_drafts(db, storage, limit=limit, purge=False)
+    if due and due[1]:
+        expire_held(db, storage, limit=limit)
 
 
 # ------------------------------------------------------------------ founder commands (shared by the API and ap_admin.py)

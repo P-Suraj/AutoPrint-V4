@@ -17,13 +17,15 @@ Reads AUTOPRINT_V4_MAINTENANCE_TOKEN from .env. Nothing here prints a secret exc
   PY scripts/ap_remote.py status                                              is the site up, can it reach the database, which database updates are applied
   PY scripts/ap_remote.py migrate                                             apply the database updates that are still pending, and list them
   PY scripts/ap_remote.py intake-add-whatsapp --phone-number-id 123456789012345 [--shop ABC123] [--label "AutoPrint"]
-                                                                              PDFs sent to that WhatsApp number become jobs: without
+                                                                              PDFs sent to that WhatsApp number become jobs once the
+                                                                              sender taps Confirm (H-26): without
                                                                               --shop (AutoPrint's one number, H-25) each goes to the shop
                                                                               whose code is in its caption or the sender's last text
   PY scripts/ap_remote.py intake-add-generic [--shop ABC123] [--label "email bot"]
                                                                               a channel for another service; prints its token ONCE
   PY scripts/ap_remote.py intake-list [--shop ABC123]                         intake channels (no secrets) and their last 7 days:
-                                                                              accepted, held, routed after hold, expired_no_code, ignored
+                                                                              accepted, held, routed after hold, expired_no_code, ignored,
+                                                                              and WhatsApp drafts: confirmed, cancelled, expired, open
   PY scripts/ap_remote.py intake-disable --channel <channel id>               stop a channel (nothing is deleted)
 
 Reports are in scripts/ap_report.py (one shop in detail, or --all).
