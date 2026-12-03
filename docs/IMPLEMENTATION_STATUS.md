@@ -585,3 +585,7 @@ Branch `wip/2026-12-03-whatsapp-intake` (from `main` 372900b). Not pushed, not d
 ### Routing check against the founder's five cases (3 Dec 2026)
 - Gaps found by reading the code and fixed: (a) a mistyped code after using shop A left A remembered, so the next file went to A; (b) a file whose caption had an unknown code or two codes fell back to the remembered shop; (c) a code written with a file was not remembered, so the next files without a code were held and lost. Now an unusable code forgets the remembered shop (`ap.intake_sender_shop_clear`, added to 0023, never applied live) and holds the file; a valid caption code is remembered 1 hour; text with an unusable code is recorded `ignored/unusable_code`.
 - Checked: `apps\api\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider apps/api/tests/test_intake.py` 117 passed (11 new; two older tests changed to use a second sender, because a caption code is now remembered). Full suite not rerun (founder: limit testing).
+
+### Privacy page live (3 Dec 2026, founder approved, H-28)
+- Pushed `main` 372900b..89784d4: one commit, one file (`apps/web/public/privacy.html`), checked with `git log origin/main..main` and `git diff --stat` before the push. No WhatsApp code on `main`.
+- Checked with `curl` about 60 s after the push: `https://autoprint-v4.vercel.app/privacy.html` 200 `text/html`, title "AutoPrint privacy policy", contains the contact email and "Ask us to delete your data"; `/health/ready` 200; `/v1/intake/whatsapp` 404 (the intake code is not deployed).
