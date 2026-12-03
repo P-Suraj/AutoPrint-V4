@@ -159,6 +159,9 @@ The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `htt
 
 Founder said to do all pending steps. Tests green after one docstring fix; installer 4.0.8 rebuilt for the original address; payments branch renumbered (0023/0024, app 4.0.9) in worktree `F:\Projects\AutoPrint-V4-payments`. Evidence and open defects: status file, "3 December 2026, evening". Release progress is recorded below this line as it happens.
 
+- **Night, 3 Dec: LIVE.** Founder pushed `main` (51ab1fa); publishable key added to Vercel and redeployed; 0022 applied live; site healthy. Remaining, in order: (1) founder installs `dist\AutoPrintSetup-4.0.8.exe` on the shop PC and sends a test PDF to `/s/TST001` (`docs/TEST_THE_WINDOWS_APP.md`, "What is new in 4.0.8"); (2) founder publishes GitHub release v4.0.8 with `dist\AutoPrintSetup.exe` and `dist\AutoPrintSetup-4.0.8.exe.sha256.txt`; (3) after a few days, read Vercel Usage (Fluid Active CPU). GitHub Actions is OFF (founder): no hourly maintenance, no CI; cleanup runs only on shop app check-ins.
+- Git push from the model: Git Credential Manager had a stale login; the founder's `! git -C ../AutoPrint-V4-main push origin main` worked (a `!` command runs in Bash: use forward slashes or relative paths, backslashes are dropped).
+
 - Merged locally into `main` as `ebbb524` in worktree `F:\Projects\AutoPrint-V4-main`. **Push refused, 3 Dec: "Invalid username or token"** (Git Credential Manager holds a stale GitHub login; `gh` is not installed). Founder: `git -C F:\Projects\AutoPrint-V4-main push origin main` and sign in when the browser opens. Then, in order: check `/health` and `/health/ready`; `appspi\.venv\Scripts\python.exe scriptsp_remote.py migrate` then `status` (0022); publishable key; install `dist\AutoPrintSetup-4.0.8.exe` and send a test PDF to TST001; GitHub release v4.0.8; Vercel Usage after a few days.
 
 ## NEW HOST AND LOW-CPU SHOP APP, 16 November 2026 (host move reversed on 3 Dec, see above)
