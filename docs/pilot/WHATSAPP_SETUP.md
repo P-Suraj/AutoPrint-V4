@@ -49,16 +49,18 @@ The token on the API Setup page expires within a day. AutoPrint needs one that d
 
 1. Open **Business Settings**: https://business.facebook.com/latest/settings
 2. In the left menu click **Users > System users**. Click **Add**.
-   - Name: `autoprint-intake`. Role: **Admin** (simplest; an Admin system user can reach all WhatsApp accounts in the portfolio). If you choose Employee, you must give it the WhatsApp account separately in the next step.
+   - Name: `autoprint-whatsapp`. Role: **Employee** (least access; it gets only what you assign in the next step).
 3. Select the new system user and click **Assign assets**:
-   - **Apps**: select your `AutoPrint intake` app, turn on **Manage app** (Full control).
+   - **Apps**: select your **AutoPrint** app (id 2496722897403018), turn on **Manage app** (Full control).
    - **WhatsApp accounts**: select your WhatsApp Business Account, turn on **Manage WhatsApp Business accounts** (Full control).
    - Click **Assign assets**.
 4. Still on the system user, click **Generate token**:
-   - Choose the app `AutoPrint intake`.
+   - Choose the app **AutoPrint**.
    - Token expiry: choose **Never**. (Meta's page says you "choose a token expiration preference" but does not list the options; we expect "Never" and "60 days". **Unconfirmed.** If "Never" is not offered, pick the longest and set a calendar reminder to repeat this step before it ends.)
-   - Tick the permissions **whatsapp_business_messaging**, **whatsapp_business_management** and **business_management** (Meta's guide lists all three).
-   - Click **Generate**. Copy the token straight into the `.env` file in step 5. Meta shows it only once. Do not paste it into chat, email or WhatsApp.
+   - Tick **only** **whatsapp_business_messaging** and **whatsapp_business_management** (founder's choice, 4 Dec 2026: least access). AutoPrint needs nothing else: it reads media, sends replies and checks the token. If Meta refuses something later with a permission error, `ap_remote.py status` shows Meta's code; only then consider adding `business_management`.
+   - Click **Generate**. Meta shows it only once. Do not paste it into chat, email or WhatsApp. Put it into `.env` with:
+     `powershell -ExecutionPolicy Bypass -File scripts\setup_whatsapp_env.ps1 -TokenOnly` (it asks for the token, hidden, and changes nothing else).
+   - Check it: `apps\api\.venv\Scripts\python.exe scripts\whatsapp_local.py` says "Access token OK"; on the live site, `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py status` says "WhatsApp: access token OK" (or Meta's error code, never the token).
 5. **App secret:** go back to https://developers.facebook.com > your app > **App settings > Basic**. Next to **App secret** click **Show** (it asks for your Facebook password). Copy it into the `.env` file in step 5. Meta uses it to sign every message it sends to AutoPrint, so AutoPrint can tell a real Meta message from a fake one.
 
 ## 4. Choose a verify token

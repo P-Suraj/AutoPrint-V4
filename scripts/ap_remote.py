@@ -89,6 +89,14 @@ def render_status(d: dict) -> str:
         out.append("Apply them with:  PY scripts/ap_remote.py migrate")
     else:
         out.append("Nothing pending: the database matches the code that is live.")
+    w = d.get("whatsapp")
+    if w:
+        if w.get("token") == "ok":
+            out.append("WhatsApp: access token OK (Meta accepted it).")
+        else:
+            out.append(f"WhatsApp: access token {w.get('token', '?').upper()}: code {w.get('code', '-')} {w.get('message', '')}".rstrip())
+            out.append("    Make a new token (docs/pilot/WHATSAPP_SETUP.md, system user), then run "
+                       "scripts\\setup_whatsapp_env.ps1 -TokenOnly and scripts\\set_vercel_env.py, and redeploy.")
     if d["not_in_this_deployment"]:
         out.append("WARNING: the database has updates the live code does not know (an older version of the site is live):")
         out += [f"    {m}" for m in d["not_in_this_deployment"]]

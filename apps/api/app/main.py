@@ -732,6 +732,11 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         except ValueError:
             return Response(status_code=400)
 
+        messages = ik.whatsapp_messages(payload)
+        if not messages:                              # delivery statuses (sent/delivered/read), alerts: no database
+            log.info("whatsapp webhook: %s", ik.webhook_summary(payload, None))
+            return JSONResponse({"status": "ok"})
+
         def handle() -> bool:
             transient = False
             log.info("whatsapp webhook: %s", ik.webhook_summary(payload, intake.channel_for_phone_number))
@@ -739,7 +744,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 ik.expire_due(db, storage)                # unconfirmed drafts and held files past their time (H-26)
             except Exception as exc:                      # the messages still come first
                 log.error("cleanup before webhook failed: %s", type(exc).__name__)
-            for m in ik.whatsapp_messages(payload):
+            for m in messages:
                 try:
                     channel = intake.channel_for_phone_number(m.phone_number_id)
                     if channel is None:
@@ -861,7 +866,15 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         Read-only; applies nothing."""
         require_maintenance_token(x_maintenance_token)
         from app.migrate import migration_status
-        return {"contract_version": s.CONTRACT_VERSION, "api_version": API_VERSION, **migration_status(db)}
+        out = {"contract_version": s.CONTRACT_VERSION, "api_version": API_VERSION, **migration_status(db)}
+        if settings.whatsapp_enabled:                 # one Graph call, only when the founder asks
+            try:
+                row = db.one("SELECT external_id FROM ap.intake_channels WHERE kind = 'whatsapp_cloud' AND enabled "
+                             "ORDER BY created_at LIMIT 1")
+            except Exception:                         # a database without 0023
+                row = None
+            out["whatsapp"] = replier.check(row[0]) if row else {"token": "unknown", "message": "no WhatsApp channel yet"}
+        return out
 
     @app.post("/v1/internal/shop", include_in_schema=False)
     def provision_shop(body: dict, x_maintenance_token: str = Header("")):

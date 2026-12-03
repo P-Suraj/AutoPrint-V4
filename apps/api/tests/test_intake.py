@@ -1267,3 +1267,51 @@ def test_purge_blanks_the_sender_and_removes_the_draft(wa, wa_settings, routed, 
     assert r.status_code == 200, r.text
     assert [o[1:] for o in orders_of(raw_db, shop)] == [("whatsapp", None, None)]        # name, last 4 and caption gone
     assert raw_db.one("SELECT count(*) FROM ap.intake_drafts WHERE id = %s", (did,)) == 0
+
+
+# ---------------------------------------------------------------- Phase 1 (4 Dec 2026): compute and reliability
+def test_status_only_webhook_is_answered_without_work(wa, routed, raw_db):
+    payload = {"object": "whatsapp_business_account", "entry": [{"id": "1", "changes": [{"field": "messages", "value": {
+        "messaging_product": "whatsapp", "metadata": {"phone_number_id": routed["pnid"]},
+        "statuses": [{"id": "wamid.x", "status": "read", "timestamp": "1700000000", "recipient_id": "919000000001"}]}}]}]}
+    r = send(wa, payload)
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+    assert raw_db.rows("SELECT 1 FROM ap.intake_messages WHERE channel_id = %s", (routed["id"],)) == []
+
+
+def _sender(handler):
+    from app import intake as ikm
+    return ikm.WhatsAppSender("t" * 40, transport=httpx.MockTransport(handler))
+
+
+def test_reply_is_tried_once_more_after_a_brief_meta_error(monkeypatch):
+    from app import intake as ikm
+    monkeypatch.setattr(ikm.time, "sleep", lambda s: None)
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(503 if len(calls) == 1 else 200, json={"messages": [{"id": "wamid.ok"}]})
+    assert _sender(handler).send("123456", "919000000001", ikm.Reply("hi")) is True
+    assert len(calls) == 2
+
+
+def test_reply_is_not_repeated_after_a_refusal(monkeypatch):
+    from app import intake as ikm
+    monkeypatch.setattr(ikm.time, "sleep", lambda s: None)
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(400, json={"error": {"code": 131030, "message": "Recipient phone number not in allowed list"}})
+    assert _sender(handler).send("123456", "919000000001", ikm.Reply("hi")) is False
+    assert len(calls) == 1
+
+
+def test_token_check_reports_meta_code_without_the_token():
+    def handler(request):
+        return httpx.Response(401, json={"error": {"code": 190, "error_subcode": 463, "message": "Session has expired on 1234567"}})
+    out = _sender(handler).check("123456")
+    assert out["token"] == "invalid" and out["code"] == "190/463"
+    assert "t" * 40 not in json.dumps(out) and "1234567" not in out["message"]
+    assert _sender(lambda r: httpx.Response(200, json={"id": "123456"})).check("123456") == {"token": "ok"}

@@ -302,7 +302,7 @@ def webhook_summary(payload, channel_for) -> str:
                 errors = [str(e.get("code")) for e in value.get("errors") or [] if isinstance(e, dict)]
                 for x in value.get("statuses") or []:
                     errors += [str(e.get("code")) for e in (x.get("errors") or []) if isinstance(e, dict)]
-                known = ("channel" if channel_for(pnid) else "NO CHANNEL") if pnid else "no number"
+                known = "-" if channel_for is None else ("channel" if channel_for(pnid) else "NO CHANNEL") if pnid else "no number"
                 parts.append(f"field={change.get('field')} to=..{pnid[-3:]} ({known}) messages={types or 0} "
                              f"statuses={statuses or 0}" + (f" errors={errors}" if errors else ""))
     except Exception as exc:                          # a summary must never break the webhook
@@ -393,6 +393,19 @@ class WhatsAppSender:
         self._http = httpx.Client(headers={"Authorization": f"Bearer {access_token}"}, transport=transport,
                                   timeout=httpx.Timeout(timeout, connect=5.0), follow_redirects=False)
 
+    def check(self, phone_number_id: str) -> dict:
+        """Does Meta accept the access token? For the founder's status command only (one small Graph call).
+        Answers {"token": "ok"} or {"token": "invalid", "code": "190/463", "message": "..."}; never the token."""
+        try:
+            r = self._http.get(f"{GRAPH_BASE}/{phone_number_id}", params={"fields": "id"})
+        except httpx.HTTPError as exc:
+            return {"token": "unknown", "message": type(exc).__name__}
+        if r.status_code == 200:
+            return {"token": "ok"}
+        code, msg = meta_error(r)
+        return {"token": "invalid" if code.startswith("190") else "error", "http": r.status_code, "code": code,
+                "message": msg.strip('"')}
+
     @staticmethod
     def payload(to: str, reply: Reply) -> dict:
         body: dict = {"messaging_product": "whatsapp", "recipient_type": "individual", "to": to}
@@ -411,11 +424,20 @@ class WhatsAppSender:
         if not re.fullmatch(r"[0-9]{1,40}", phone_number_id or "") or not re.fullmatch(r"[0-9]{5,20}", to or ""):
             log.warning("whatsapp reply not sent: bad_recipient")
             return False
-        try:
-            r = self._http.post(f"{GRAPH_BASE}/{phone_number_id}/messages", json=self.payload(to, reply))
-        except httpx.HTTPError as exc:
-            log.warning("whatsapp reply not sent: %s", type(exc).__name__)
-            return False
+        r = None
+        for attempt in (1, 2):                        # one quick second try for a brief network or Meta hiccup
+            try:
+                r = self._http.post(f"{GRAPH_BASE}/{phone_number_id}/messages", json=self.payload(to, reply))
+            except httpx.HTTPError as exc:
+                if attempt == 2:
+                    log.warning("whatsapp reply not sent: %s", type(exc).__name__)
+                    return False
+                time.sleep(0.4)
+                continue
+            if r.status_code in (429, 500, 502, 503, 504) and attempt == 1:
+                time.sleep(0.4)
+                continue
+            break
         if r.status_code >= 300:
             code, msg = meta_error(r)
             log.warning("whatsapp reply not sent: HTTP %s code=%s %s", r.status_code, code, msg)

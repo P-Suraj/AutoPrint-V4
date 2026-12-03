@@ -36,8 +36,15 @@ def main() -> int:
     ap.add_argument("--keep-maintenance-token", action="store_true")
     args = ap.parse_args()
 
-    link = json.loads((ROOT / ".vercel" / "project.json").read_text())
-    if link.get("projectId") != V4_PROJECT_ID:
+    # `vercel link` writes .vercel/project.json; the newer repository link writes .vercel/repo.json. Either must name
+    # the V4 project, so this script can never write to another project.
+    ids = set()
+    pj, rj = ROOT / ".vercel" / "project.json", ROOT / ".vercel" / "repo.json"
+    if pj.exists():
+        ids.add(json.loads(pj.read_text()).get("projectId"))
+    if rj.exists():
+        ids |= {p.get("id") for p in json.loads(rj.read_text()).get("projects", [])}
+    if V4_PROJECT_ID not in ids:
         raise SystemExit("this folder is not linked to the V4 Vercel project; refusing to write environment variables")
 
     env = dotenv()
