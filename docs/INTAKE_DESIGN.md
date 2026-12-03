@@ -59,3 +59,36 @@ Customers send a PDF to the shop's WhatsApp number and it reaches the shop app a
 - **Unusable code** (unknown, inactive shop, two codes), sent as a message or with a file: the remembered shop is **forgotten**, and the file is held. Never the earlier shop, never the nearest code.
 - Case tests in `apps/api/tests/test_intake.py`: `test_case1..5_*`, `test_code_with_the_first_file_carries_to_the_next_files`, `test_an_unusable_code_never_falls_back_to_the_earlier_shop`, `test_a_code_is_forgotten_after_one_hour`.
 - **Remaining risk:** a customer who sent shop A's code and, within the hour, sends a file to shop B **without any code and without scanning B's poster** reaches shop A, the shop they named. The shopkeeper at A approves every job, so it does not print by itself, but A sees the file.
+
+## Update 3 Dec 2026 (H-26, G-47): WhatsApp conversation with confirmation
+
+AutoPrint replies on WhatsApp. Supersedes "no reply" for WhatsApp channels only (generic channels unchanged).
+
+**Conversation**
+| Customer sends | AutoPrint replies | State |
+|---|---|---|
+| Valid shop code (text, or poster QR) | "You're printing at *Shop*. Send your PDF. You can add settings like: 2 copies colour both sides pages 1-5." | sender's shop = that shop, 1 hour |
+| Unusable code (unknown, inactive, two codes) | "We couldn't find shop QQQ000. Check the code on the shop's poster (3 letters and 3 numbers)." | remembered shop forgotten |
+| Other text, no shop, nothing pending | "Send the shop code from the poster (like ABC123), then your PDF." | - |
+| Other text, shop known | "Send your PDF to print at *Shop*." | - |
+| PDF, shop known (caption code, or remembered) | Settings summary: file, pages, copies, colour or B&W, one/both sides, pages, price; buttons Confirm / Change / Cancel | draft pending |
+| PDF, no shop | "Got your PDF. Which shop? Send the code from the poster (like ABC123)." | held; the code turns each held file into a draft and sends its summary |
+| Not a PDF (photo, Word, audio...) | "We can only print PDF files. Please send your file as a PDF." | - |
+| Unreadable or locked PDF, too large | Reason in one line, ask to send another PDF | - |
+| Confirm | "Sent to *Shop*. Your code is *K2D6*: show it at the counter. Pay at the counter." | job created (awaiting shop approval) |
+| Confirm again (or on a confirmed draft) | "Already sent to *Shop*. Your code is *K2D6*." | no new job |
+| Change | "Type your settings, for example: 2 copies colour both sides pages 1-5" | draft changing |
+| Text while a draft is changing | "Here is what we understood: ..." + buttons | draft pending again |
+| Cancel | "Cancelled. Nothing was sent to the shop." | draft cancelled, file deleted |
+| Tap on an expired or cancelled draft | "That file has expired. Please send it again." | - |
+
+**Rules**
+- Replies go to the `from` number of the incoming message, held in memory for that request only. Never stored, never logged. The sender is otherwise known only by the keyed hash and the last 4 digits.
+- 24-hour window: a reply is sent only when the incoming message's timestamp is less than 23 h 50 min old. No templates.
+- Duplicate delivery (same message id): no work, no second reply. Repeated taps: the draft's state decides (one statement changes pending -> confirmed).
+- Unconfirmed files: deleted 1 hour after the last prompt about them, never later than 24 hours after arrival. Held files (no shop): 1 hour, as before. Cleanup also runs on each incoming webhook.
+- A failed send is logged (reason code only) and does not fail the webhook; the work is not repeated.
+- Settings typed after Change use the caption parser; anything it cannot read is ignored and the summary shows what was understood. Colour at a black-and-white shop: the summary says the shop prints black and white only.
+- Several PDFs: each gets its own summary and buttons.
+- The shop still approves every job in the shop app.
+- Not built: "your print is ready" (it needs the number kept until printing; founder decision needed); images and Word files.
