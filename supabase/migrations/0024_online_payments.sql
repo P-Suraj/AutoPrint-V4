@@ -1,4 +1,4 @@
--- AutoPrint V4 — 0023 online payments and print mode (decisions P-1 to P-4, design in docs/PAYMENTS_DESIGN.md)
+-- AutoPrint V4 — 0024 online payments and print mode (decisions P-1 to P-4, design in docs/PAYMENTS_DESIGN.md)
 --
 -- Every shop keeps working exactly as before until its "online payments" setting is switched on, and that is only
 -- possible once the founder has linked the shop's own payment account (finflow_merchant_id). All shops start OFF.

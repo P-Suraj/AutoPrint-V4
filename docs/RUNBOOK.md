@@ -89,7 +89,7 @@ Nothing here touches the live site, the live database or the installed Windows a
    Type the code it shows into the dashboard ("Connect a computer"). It asks for a printer of its own: **a real printer means real paper**; choose "Microsoft Print to PDF" to try without paper. The scratch database is new on every start of the demo, so delete `F:\ap-local-data` and connect again after restarting it.
 6. A quick self-check with no clicking: `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py check` (sends, pays, cancels, checks the refund, prints PASS).
 
-When payments go live one day (not now): apply migrations 0022 and 0023, set the `AUTOPRINT_V4_FINFLOW_*` variables on the host, link the shop's account with `scripts\ap_remote.py payments CODE --link ID`, and the shopkeeper switches it on. Until an account is linked a shop cannot switch it on, and with the backend `off` (the default) the API refuses to.
+When payments go live one day (not now): apply migrations 0023 and 0024 (the payment ones; 0022 is the slow heartbeat), set the `AUTOPRINT_V4_FINFLOW_*` variables on the host, link the shop's account with `scripts\ap_remote.py payments CODE --link ID`, and the shopkeeper switches it on. Until an account is linked a shop cannot switch it on, and with the backend `off` (the default) the API refuses to.
 
 ## 11. Paying by UPI: trying it on this PC (built 8 October 2026; NOT live)
 

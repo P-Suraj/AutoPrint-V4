@@ -24,7 +24,7 @@ MAX_WINDOW_HOURS = 24 * 90
 # A request to a shop that is paid online does not exist for the shop until it is paid (ap.agent_poll hides it), so
 # it is not a job "sent to the shop": one that waits for its payment is not waiting for the shopkeeper, and one that
 # was never paid did not expire because the shopkeeper was slow. Read through to_jsonb so the statement also runs on
-# a database without migration 0023 (no such column; no payment is online there).
+# a database without migration 0024 (no such column; no payment is online there).
 _SHOP_SAW_IT = ("NOT EXISTS (SELECT 1 FROM ap.payments p WHERE p.order_id = j.order_id AND p.mode = 'finflow' "
                 "AND to_jsonb(p)->>'paid_at' IS NULL)")
 
@@ -146,7 +146,7 @@ def offline_tracking(db: Database) -> Optional[Any]:
 
 
 def online_payments(db: Database, p: dict) -> Optional[dict]:
-    """Orders of the window that were to be paid online, and the refunds asked for in it. None when migration 0023
+    """Orders of the window that were to be paid online, and the refunds asked for in it. None when migration 0024
     is not applied. A refund in "failed" was not completed by the payment service: a person has to settle it (on
     the UPI rail that is every refund: the shopkeeper returns the money himself). "said paid, not confirmed": the
     customer pressed "I have paid" and the shopkeeper has not approved, or rejected it."""
