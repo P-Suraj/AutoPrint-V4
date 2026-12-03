@@ -401,7 +401,7 @@
       },
       "IntakeResult": {
         "additionalProperties": false,
-        "description": "Answer of the generic intake endpoint. accepted: a job now waits for the shopkeeper's approval. duplicate: this\nmessage id was seen before; nothing new was made. ignored: not a job (reason says why: file_not_pdf, pdf_unreadable,\npdf_encrypted, file_too_large, rate_limited, queue_full, no_rate_card, shop_not_accepting, ...).",
+        "description": "Answer of the generic intake endpoint. accepted: a job now waits for the shopkeeper's approval. duplicate: this\nmessage id was seen before; nothing new was made. ignored: not a job (reason says why: file_not_pdf, pdf_unreadable,\npdf_encrypted, file_too_large, rate_limited, queue_full, no_rate_card, shop_not_accepting, ...). held (a channel with\nno shop only): no usable shop code in the note; the file is kept 1 hour for a code from the same sender_ref.",
         "properties": {
           "order_short_code": {
             "anyOf": [
@@ -426,7 +426,7 @@
             "title": "Reason"
           },
           "result": {
-            "description": "accepted | duplicate | ignored",
+            "description": "accepted | duplicate | ignored | held",
             "title": "Result",
             "type": "string"
           }
@@ -1459,6 +1459,18 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "whatsapp_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "AutoPrint's WhatsApp number (digits with country code, e.g. 919876543210) that routes a PDF to a shop by its code; null when WhatsApp intake is not set up",
+            "title": "Whatsapp Number"
           }
         },
         "required": [

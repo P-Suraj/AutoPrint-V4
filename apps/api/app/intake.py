@@ -18,6 +18,13 @@ Rules:
   * the full phone number is never stored or logged: kept are the profile name (40 characters), the last 4 digits,
     and a keyed hash (the rate limiter's secret) used only to limit one sender
   * nothing here logs a body, a caption, a name, a number, a token or a URL: only result and reason codes
+
+One AutoPrint number (H-25, G-46; docs/INTAKE_DESIGN.md "Update 3 Dec 2026"): a channel with no shop routes each PDF
+by shop code: the one valid code in its caption, else the sender's current shop (set for 1 hour by a text with exactly
+one valid code). No usable code: the file is validated, stored and held 1 hour (ap.intake_held, no order); a valid
+code from the same sender in that hour releases the held files to that shop as normal jobs, oldest first (`release`,
+one locked transaction per file, so two deliveries never make two jobs); after the hour the cleanup (`expire_held`)
+deletes the object and records expired_no_code. Channels tied to a shop ignore codes, as before.
 """
 from __future__ import annotations
 
@@ -33,8 +40,9 @@ from typing import Callable, Optional
 
 import httpx
 import psycopg2
+import psycopg2.extras
 
-from app.db import Database, PoolBusy, sha256_hex
+from app.db import Database, PoolBusy, check_text, sha256_hex
 from app.pdf_validation import PdfRejected, validate_pdf
 from app.pricing import MAX_COPIES, PricingError, price_job, validate_rules
 
@@ -50,6 +58,7 @@ SENDER_LIMIT = (20, 3600)              # files per sender per hour
 SHOP_LIMIT = (300, 3600)               # files per shop per hour from all intake channels together
 NAME_CHARS = 40
 NOTE_CHARS = 200
+HELD_PER_SENDER = 20                   # files one sender may have held (no shop code yet) on one channel
 
 
 class Transient(Exception):
@@ -126,6 +135,37 @@ def parse_caption(text: Optional[str]) -> Caption:
     return Caption(copies=copies, color=color, duplex=duplex, page_range=page_range)
 
 
+# ------------------------------------------------------------------ shop codes (H-25, G-46)
+# 3 letters and 3 digits, any case, optionally with one space or dash between them, as a word on its own.
+_CODE_RE = re.compile(r"(?<![0-9A-Za-z])([A-Za-z]{3})[ \-\u2010-\u2015\u2212]?([0-9]{3})(?![0-9A-Za-z])")
+
+
+def code_candidates(text: Optional[str]) -> list[str]:
+    """Everything in the text shaped like a shop code, upper case, without the space or dash ("abc-123" -> ABC123)."""
+    return [(m.group(1) + m.group(2)).upper() for m in _CODE_RE.finditer(text)] if text else []
+
+
+def pick_code(text: Optional[str], valid: set[str]) -> tuple[Optional[str], Optional[str]]:
+    """(the shop code, the text without it). Only codes in `valid` count; two different valid codes give no code.
+    Every valid code is cut out of the text, so its digits are never read as pages or copies; anything else that
+    merely looks like a code stays (it may be "pgs 123")."""
+    if not text:
+        return None, text
+    spans, found = [], []
+    for m in _CODE_RE.finditer(text):
+        c = (m.group(1) + m.group(2)).upper()
+        if c in valid:
+            spans.append(m.span())
+            found.append(c)
+    if not spans:
+        return None, text
+    out = text
+    for a, b in reversed(spans):
+        out = out[:a] + " " + out[b:]
+    out = re.sub(r"[ \t]{2,}", " ", out).strip() or None
+    return (found[0] if len(set(found)) == 1 else None), out
+
+
 # ------------------------------------------------------------------ sender
 def clean_text(value: Optional[str], limit: int, keep_newlines: bool = False) -> Optional[str]:
     """Drops control characters (and NUL, which PostgreSQL cannot store) and cuts to `limit` characters."""
@@ -185,13 +225,14 @@ def valid_signature(app_secret: str, body: bytes, header: Optional[str]) -> bool
 class WhatsAppMessage:
     phone_number_id: str
     message_id: str
-    sender: str                  # the sender's number (wa_id): used for the label and the limiter hash, never stored
-    profile_name: Optional[str]
-    type: str
+    sender: str = field(repr=False)   # the sender's number (wa_id): used for the label and the hashes, never stored
+    profile_name: Optional[str] = field(repr=False)
+    type: str = "unknown"
     media_id: Optional[str] = None
     mime_type: Optional[str] = None
     file_name: Optional[str] = None
-    caption: Optional[str] = None
+    caption: Optional[str] = field(default=None, repr=False)
+    text: Optional[str] = field(default=None, repr=False)   # a text message's body: read for a shop code, never kept
 
 
 def whatsapp_messages(payload: dict) -> list[WhatsAppMessage]:
@@ -222,7 +263,8 @@ def whatsapp_messages(payload: dict) -> list[WhatsAppMessage]:
                     profile_name=names.get(sender) or (next(iter(names.values())) if len(names) == 1 else None),
                     type=kind, media_id=str(doc.get("id")) if doc.get("id") else None,
                     mime_type=str(doc.get("mime_type") or "") or None, file_name=doc.get("filename"),
-                    caption=doc.get("caption")))
+                    caption=doc.get("caption"),
+                    text=(m.get("text") or {}).get("body") if kind == "text" and isinstance(m.get("text"), dict) else None))
     return out
 
 
@@ -307,19 +349,19 @@ def parse_multipart(body: bytes, content_type: str) -> dict[str, tuple[bytes, Op
 @dataclass
 class Incoming:
     channel_id: str
-    shop_code: str
+    shop_code: Optional[str]                      # None: the channel has no shop; the file is routed by shop code (H-25)
     source: str                                   # 'whatsapp' or 'intake' (ap.orders.source)
     message_id: str
     fetch: Callable[[int], bytes]                 # returns the file (at most max_bytes) or raises Ignore / a transient error
-    sender_ref: Optional[str] = None              # phone number or address: last 4 kept, hashed for the limiter, never stored
-    sender_name: Optional[str] = None
-    note: Optional[str] = None                    # the caption, shown to the shopkeeper verbatim (200 characters)
-    file_name: Optional[str] = None
+    sender_ref: Optional[str] = field(default=None, repr=False)   # number or address: last 4 kept, hashed, never stored
+    sender_name: Optional[str] = field(default=None, repr=False)
+    note: Optional[str] = field(default=None, repr=False)         # the caption, shown to the shopkeeper (200 characters)
+    file_name: Optional[str] = field(default=None, repr=False)
 
 
 @dataclass
 class Outcome:
-    result: str                                   # accepted | duplicate | ignored
+    result: str                                   # accepted | duplicate | ignored | held
     reason: Optional[str] = None
     order_short_code: Optional[str] = None
 
@@ -329,6 +371,49 @@ class _Progress:
     order_id: Optional[str] = None
     short_code: Optional[str] = None
     submitted: bool = False
+    held: bool = False                            # the file is stored and recorded as held
+
+
+class _HeldIgnore(Exception):
+    """A held file that cannot become a job at the shop its code named (rate limit, queue full, shop off...)."""
+
+    def __init__(self, held_id, reason: str):
+        super().__init__(reason)
+        self.held_id, self.reason = held_id, reason
+
+
+def _fn(cur, fn: str, *args):
+    """ap.<fn>(args) on a cursor inside a transaction; its jsonb result as a dict."""
+    check_text(args)
+    marks = ", ".join(["%s"] * len(args))
+    cur.execute(f"SELECT ap.{fn}({marks})", [psycopg2.extras.Json(a) if isinstance(a, (dict, list)) else a for a in args])
+    return cur.fetchone()[0]
+
+
+def _plan(rate_row, note: Optional[str], page_count: int):
+    """(rate card id, the quote item without its document id, total) for a file and its caption, at one shop."""
+    if rate_row is None:
+        raise Ignore("no_rate_card")
+    rate_id, rules, color_enabled = rate_row
+    try:
+        validate_rules(rules)
+    except PricingError:
+        raise Ignore("no_rate_card") from None
+    wanted = parse_caption(note)
+    color = wanted.color and bool(color_enabled)          # colour asked at a shop without colour: black and white
+    try:
+        price = price_job(page_count=page_count, copies=wanted.copies, color=color, duplex=wanted.duplex,
+                          page_range=wanted.page_range, rules=rules)
+    except PricingError:                                  # a range the file does not have: every page
+        price = price_job(page_count=page_count, copies=wanted.copies, color=color, duplex=wanted.duplex,
+                          page_range=None, rules=rules)
+    item = {"copies": wanted.copies, "color": color, "duplex": wanted.duplex, "page_range": price.page_range,
+            "selected_pages": price.selected_pages, "printed_sides": price.printed_sides, "amount_paise": price.amount_paise}
+    return rate_id, item, price.amount_paise
+
+
+_RATE_SQL = ("SELECT r.id, r.rules, s.color_enabled FROM ap.shops s JOIN ap.rate_cards r ON r.shop_id = s.id "
+             "WHERE s.code = %s AND r.retired_at IS NULL")
 
 
 class Intake:
@@ -338,13 +423,14 @@ class Intake:
         self.max_bytes = max_upload_bytes
 
     # -- channels ------------------------------------------------------------
-    def channel_for_phone_number(self, phone_number_id: str) -> Optional[tuple[str, str]]:
-        row = self.db.one("SELECT c.id, s.code FROM ap.intake_channels c JOIN ap.shops s ON s.id = c.shop_id "
+    # (channel id, shop code); the shop code is None for a channel with no shop, which routes by code (H-25).
+    def channel_for_phone_number(self, phone_number_id: str) -> Optional[tuple[str, Optional[str]]]:
+        row = self.db.one("SELECT c.id, s.code FROM ap.intake_channels c LEFT JOIN ap.shops s ON s.id = c.shop_id "
                           "WHERE c.kind = 'whatsapp_cloud' AND c.external_id = %s AND c.enabled", (phone_number_id,))
         return (str(row[0]), row[1]) if row else None
 
-    def channel_for_token(self, token: str) -> Optional[tuple[str, str]]:
-        row = self.db.one("SELECT c.id, s.code FROM ap.intake_channels c JOIN ap.shops s ON s.id = c.shop_id "
+    def channel_for_token(self, token: str) -> Optional[tuple[str, Optional[str]]]:
+        row = self.db.one("SELECT c.id, s.code FROM ap.intake_channels c LEFT JOIN ap.shops s ON s.id = c.shop_id "
                           "WHERE c.kind = 'generic' AND c.token_hash = %s AND c.enabled", (sha256_hex(token),))
         return (str(row[0]), row[1]) if row else None
 
@@ -356,17 +442,70 @@ class Intake:
         log.info("intake ignored %s", reason)
         return Outcome("ignored", reason)
 
-    # -- one message ---------------------------------------------------------
+    # -- shop codes (H-25, G-46) ---------------------------------------------
+    def code_in(self, text: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+        """(the one valid shop code in the text or None, the text without its valid codes). Valid: the shop exists
+        and takes orders. Two different valid codes: None (never a guess)."""
+        candidates = code_candidates(text)
+        if not candidates:
+            return None, text
+        valid = {r[0] for r in self.db.rows("SELECT code FROM ap.shops WHERE code = ANY(%s) AND is_active",
+                                            (sorted(set(candidates)),))}
+        return pick_code(text, valid)
+
+    def current_shop(self, channel_id: str, sender: Optional[str]) -> Optional[str]:
+        if not sender:
+            return None
+        return self.db.one("SELECT ap.intake_sender_shop_get(%s, %s)", (channel_id, sender))[0]
+
+    def text(self, channel_id: str, message_id: str, sender_ref: Optional[str], body: Optional[str]) -> Outcome:
+        """A text message on a channel with no shop. Exactly one valid code: it becomes the sender's shop for 1 hour
+        and the sender's held files go there. Anything else is recorded as ignored. The body is never stored or
+        logged; a retried delivery of a code text releases again (harmless), so a release cut short is finished."""
+        sender = sender_hash(self.secret, sender_ref) if sender_ref else None
+        code, _ = self.code_in(body)
+        if not self.db.call_scalar("intake_claim", channel_id, message_id):
+            if code and sender:
+                self._release_or_raise(channel_id, sender, code)
+            return Outcome("duplicate")
+        if not code or not sender:
+            self.db.one("SELECT ap.intake_record(%s, %s, 'ignored', 'type_text', NULL)", (channel_id, message_id))
+            log.info("intake ignored type_text")
+            return Outcome("ignored", "type_text")
+        try:
+            self.db.call_scalar("intake_sender_shop_set", channel_id, sender, code)
+            self.db.one("SELECT ap.intake_record(%s, %s, 'ignored', 'shop_code', NULL)", (channel_id, message_id))
+        except TRANSIENT_ERRORS:
+            try:
+                self.db.call_scalar("intake_release", channel_id, message_id)
+            except Exception as exc:
+                log.error("intake claim not released: %s", type(exc).__name__)
+            raise Transient() from None
+        log.info("intake text set a shop")
+        self._release_or_raise(channel_id, sender, code)
+        return Outcome("ignored", "shop_code")
+
+    # -- one file ------------------------------------------------------------
     def process(self, msg: Incoming) -> Outcome:
+        routed = msg.shop_code is None
+        sender = sender_hash(self.secret, msg.sender_ref) if msg.sender_ref else None
+        code, note = self.code_in(msg.note) if routed else (None, msg.note)
         if not self.db.call_scalar("intake_claim", msg.channel_id, msg.message_id):
             row = self.db.one("SELECT o.short_code FROM ap.intake_messages m LEFT JOIN ap.orders o ON o.id = m.order_id "
                               "WHERE m.channel_id = %s AND m.message_id = %s", (msg.channel_id, msg.message_id[:200]))
+            if routed and code and sender:            # a retry after a release that was cut short
+                self._release_or_raise(msg.channel_id, sender, code)
             return Outcome("duplicate", order_short_code=row[0] if row else None)
         progress = _Progress()
         try:
             try:
-                self._work(msg, progress)
-                outcome = Outcome("accepted", order_short_code=progress.short_code)
+                target = msg.shop_code or code or self.current_shop(msg.channel_id, sender)
+                if target:
+                    self._work(msg, target, note, sender, progress)
+                    outcome = Outcome("accepted", order_short_code=progress.short_code)
+                else:
+                    self._hold(msg, note, sender, progress)
+                    outcome = Outcome("held", "no_code")
             except Ignore as exc:
                 outcome = Outcome("ignored", exc.reason)
         except TRANSIENT_ERRORS as exc:
@@ -374,7 +513,7 @@ class Intake:
                 self._record_quietly(msg, Outcome("accepted"), progress)
                 return Outcome("accepted", order_short_code=progress.short_code)
             log.error("intake failed for now (%s); the sender will retry", type(exc).__name__)
-            try:
+            try:                                      # a held row not yet stored is left to the cleanup (expire_held)
                 self.db.call_scalar("intake_release", msg.channel_id, msg.message_id)
             except Exception as release_exc:          # the claim stays "processing": the retry is answered duplicate
                 log.error("intake claim not released: %s", type(release_exc).__name__)
@@ -382,9 +521,16 @@ class Intake:
         except Exception as exc:                      # a bug: record it, so the sender does not retry for days
             log.error("intake error %s", type(exc).__name__)
             outcome = Outcome("accepted", order_short_code=progress.short_code) if progress.submitted \
-                else Outcome("ignored", "internal_error")
-        self._record_quietly(msg, outcome, progress)
+                else Outcome("held", "no_code") if progress.held else Outcome("ignored", "internal_error")
+        if outcome.result != "held":                  # ap.intake_hold_stored recorded a held file already
+            self._record_quietly(msg, outcome, progress)
         log.info("intake %s %s %s", msg.source, outcome.result, outcome.reason or "-")
+        if routed and sender:
+            # A valid code in this caption releases the sender's held files to that shop. A file just held is
+            # released at once when the sender's shop was set meanwhile (a code text that crossed with this file).
+            later = code or (self.current_shop(msg.channel_id, sender) if outcome.result == "held" else None)
+            if later:
+                self._release_or_raise(msg.channel_id, sender, later)
         return outcome
 
     def _record_quietly(self, msg: Incoming, outcome: Outcome, progress: _Progress) -> None:
@@ -401,44 +547,33 @@ class Intake:
             log.exception("rate limiter failed; allowing the message")
             return True
 
-    def _work(self, msg: Incoming, p: _Progress) -> None:
-        db = self.db
-        if msg.sender_ref and not self._hit(sender_hash(self.secret, msg.sender_ref)[:40], SENDER_LIMIT):
-            raise Ignore("rate_limited")
-        if not self._hit(sha256_hex(f"{self.secret}|intake-shop|{msg.shop_code}")[:40], SHOP_LIMIT):
-            raise Ignore("rate_limited")
+    def _shop_bucket(self, shop_code: str) -> str:
+        return sha256_hex(f"{self.secret}|intake-shop|{shop_code}")[:40]
 
+    def _fetch_valid(self, msg: Incoming, sender: Optional[str]):
+        if sender and not self._hit(sender[:40], SENDER_LIMIT):
+            raise Ignore("rate_limited")
         data = msg.fetch(self.max_bytes)
         if not data:
             raise Ignore("upload_missing")
         if len(data) > self.max_bytes:
             raise Ignore("file_too_large")
         try:
-            info = validate_pdf(data)
+            return data, validate_pdf(data)
         except PdfRejected as exc:
             raise Ignore(exc.code) from None
 
-        rate = db.one("SELECT r.id, r.rules, s.color_enabled FROM ap.shops s JOIN ap.rate_cards r ON r.shop_id = s.id "
-                      "WHERE s.code = %s AND r.retired_at IS NULL", (msg.shop_code,))
-        if rate is None:
-            raise Ignore("no_rate_card")
-        rate_id, rules, color_enabled = rate
-        try:
-            validate_rules(rules)
-        except PricingError:
-            raise Ignore("no_rate_card") from None
+    def _work(self, msg: Incoming, shop_code: str, note: Optional[str], sender: Optional[str], p: _Progress) -> None:
+        db = self.db
+        if sender and not self._hit(sender[:40], SENDER_LIMIT):
+            raise Ignore("rate_limited")
+        if not self._hit(self._shop_bucket(shop_code), SHOP_LIMIT):
+            raise Ignore("rate_limited")
+        data, info = self._fetch_valid(msg, None)
+        rate_id, item, total = _plan(db.one(_RATE_SQL, (shop_code,)), note, info.page_count)
 
-        wanted = parse_caption(msg.note)
-        color = wanted.color and bool(color_enabled)          # colour asked at a shop without colour: black and white
-        try:
-            price = price_job(page_count=info.page_count, copies=wanted.copies, color=color, duplex=wanted.duplex,
-                              page_range=wanted.page_range, rules=rules)
-        except PricingError:                                  # a range the file does not have: every page
-            price = price_job(page_count=info.page_count, copies=wanted.copies, color=color, duplex=wanted.duplex,
-                              page_range=None, rules=rules)
-
-        res = db.call("intake_create_order", msg.shop_code, sha256_hex(secrets.token_hex(32)), msg.source,
-                      sender_label(msg.sender_name, msg.sender_ref), clean_text(msg.note, NOTE_CHARS, keep_newlines=True),
+        res = db.call("intake_create_order", shop_code, sha256_hex(secrets.token_hex(32)), msg.source,
+                      sender_label(msg.sender_name, msg.sender_ref), clean_text(note, NOTE_CHARS, keep_newlines=True),
                       msg.channel_id, msg.message_id)
         self._ok(res)
         p.order_id, p.short_code = res["order_id"], res["short_code"]
@@ -449,15 +584,103 @@ class Intake:
         self._ok(doc)
         self.storage.write(key, data)
         self._ok(db.call("finalize_document", doc["document_id"], hashlib.sha256(data).hexdigest(), len(data), info.page_count))
-        item = {"document_id": str(doc["document_id"]), "copies": wanted.copies, "color": color, "duplex": wanted.duplex,
-                "page_range": price.page_range, "selected_pages": price.selected_pages,
-                "printed_sides": price.printed_sides, "amount_paise": price.amount_paise}
-        quote = db.call("create_quote", p.order_id, [item], price.amount_paise, rate_id)
+        quote = db.call("create_quote", p.order_id, [{"document_id": str(doc["document_id"]), **item}], total, rate_id)
         self._ok(quote)
         sub = db.call("submit_order", p.order_id, quote["quote_id"])
         self._ok(sub)
         p.submitted = True
-        self.waker.send(msg.shop_code)
+        self.waker.send(shop_code)
+
+    # -- held files (H-25, G-46) ---------------------------------------------
+    def _hold(self, msg: Incoming, note: Optional[str], sender: Optional[str], p: _Progress) -> None:
+        """No usable code: validate and store the file with no order, for 1 hour. The row is written before the
+        object (stored = false), so a crash leaves a row the cleanup removes together with its object."""
+        if not sender:                                # nobody could send the code later
+            raise Ignore("no_code")
+        data, info = self._fetch_valid(msg, sender)
+        key = f"held/{uuid.uuid4().hex}.pdf"
+        res = self.db.call("intake_hold_begin", msg.channel_id, msg.message_id, sender,
+                           sender_label(msg.sender_name, msg.sender_ref), clean_text(note, NOTE_CHARS, keep_newlines=True),
+                           clean_text(msg.file_name, 255), msg.source, key, len(data), info.page_count,
+                           hashlib.sha256(data).hexdigest(), HELD_PER_SENDER)
+        if res.get("result") == "held_full":
+            raise Ignore("held_full")
+        self._ok(res)
+        self.storage.write(key, data)
+        self.db.one("SELECT ap.intake_hold_stored(%s)", (res["held_id"],))
+        p.held = True
+
+    def _release_or_raise(self, channel_id: str, sender: str, shop_code: str) -> int:
+        try:
+            return self.release(channel_id, sender, shop_code)
+        except TRANSIENT_ERRORS:
+            log.error("intake release failed for now; the sender's retry finishes it")
+            raise Transient() from None
+
+    def release(self, channel_id: str, sender: str, shop_code: str) -> int:
+        """Turns every file this sender has held on this channel into a job at `shop_code`, oldest first, each with
+        its own caption's settings. Each file is one transaction that locks its row (SKIP LOCKED), makes the order,
+        document, quote and submission from the stored object, and deletes the row: two releases running at once
+        never make two jobs from one file. A file the shop cannot take is deleted and recorded as ignored."""
+        made, skip = 0, []
+        while True:
+            try:
+                short = self.db.transaction(lambda cur: self._release_one(cur, channel_id, sender, shop_code, skip))
+            except _HeldIgnore as exc:
+                skip.append(str(exc.held_id))
+                self._drop_held(exc.held_id, exc.reason)
+                continue
+            if short is None:
+                break
+            made += 1
+        if made:
+            log.info("intake released %s held file(s)", made)
+            self.waker.send(shop_code)
+        return made
+
+    def _release_one(self, cur, channel_id: str, sender: str, shop_code: str, skip: list[str]) -> Optional[str]:
+        cur.execute("SELECT id, message_id, sender_label, note, file_name, source, object_key, byte_size, page_count, sha256 "
+                    "FROM ap.intake_held WHERE channel_id = %s AND sender_hash = %s AND stored AND expires_at > now() "
+                    "AND NOT (id = ANY(%s::uuid[])) ORDER BY received_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
+                    (channel_id, sender, skip))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        hid, mid, label, note, fname, source, key, size, pages, sha = row
+        try:
+            if not self._hit(self._shop_bucket(shop_code), SHOP_LIMIT):
+                raise Ignore("rate_limited")
+            cur.execute(_RATE_SQL, (shop_code,))
+            rate_id, item, total = _plan(cur.fetchone(), note, pages)
+            res = _fn(cur, "intake_create_order", shop_code, sha256_hex(secrets.token_hex(32)), source, label, note,
+                      channel_id, mid)
+            self._ok(res)
+            order_id = res["order_id"]
+            name = fname or ("whatsapp.pdf" if source == "whatsapp" else "document.pdf")
+            doc = _fn(cur, "register_document", order_id, name, size, key)
+            self._ok(doc)
+            self._ok(_fn(cur, "finalize_document", doc["document_id"], sha, size, pages))
+            quote = _fn(cur, "create_quote", order_id, [{"document_id": str(doc["document_id"]), **item}], total, rate_id)
+            self._ok(quote)
+            self._ok(_fn(cur, "submit_order", order_id, quote["quote_id"]))
+        except Ignore as exc:
+            raise _HeldIgnore(hid, exc.reason) from None
+        cur.execute("DELETE FROM ap.intake_held WHERE id = %s", (hid,))       # the object now belongs to the document
+        cur.execute("SELECT ap.intake_record(%s, %s, 'accepted', 'routed_after_hold', %s)", (channel_id, mid, order_id))
+        return res["short_code"]
+
+    def _drop_held(self, held_id, reason: str) -> None:
+        def work(cur):
+            cur.execute("SELECT channel_id, message_id, object_key FROM ap.intake_held WHERE id = %s FOR UPDATE SKIP LOCKED",
+                        (held_id,))
+            row = cur.fetchone()
+            if row is None:
+                return
+            self.storage.delete(row[2])               # the object first; the row only once it is gone
+            cur.execute("DELETE FROM ap.intake_held WHERE id = %s", (held_id,))
+            cur.execute("SELECT ap.intake_record(%s, %s, 'ignored', %s, NULL)", (row[0], row[1], reason))
+        self.db.transaction(work)
+        log.info("intake held file not routed: %s", reason)
 
     @staticmethod
     def _ok(res: dict) -> None:
@@ -471,6 +694,49 @@ class Intake:
         if code == "shop_not_found":                          # ap.create_order says this for a shop that is switched off
             raise Ignore("shop_not_accepting")
         raise Ignore(str(code or "internal_error")[:60])
+
+
+def expire_held(db: Database, storage, limit: int = 100) -> tuple[int, int]:
+    """The cleanup for held files (called with the document cleanup: the API's maintenance and the shop app's poll).
+    A held file past its hour: its object is deleted, then its row, and the message is recorded as expired_no_code
+    (one transaction per file, row locked, so a file is never deleted while it is being turned into a job, and the
+    release never takes an expired file). A row whose object was never stored is removed the same way. A file whose
+    object cannot be deleted is left for the next run and does not stop the others. Returns (expired, failed)."""
+    expired = failed = 0
+    skip: list[str] = []
+    for _ in range(limit):
+        current: dict = {}
+
+        def work(cur):
+            cur.execute("SELECT id, channel_id, message_id, object_key, stored FROM ap.intake_held "
+                        "WHERE expires_at <= now() AND NOT (id = ANY(%s::uuid[])) ORDER BY expires_at, id LIMIT 1 "
+                        "FOR UPDATE SKIP LOCKED", (skip,))
+            row = cur.fetchone()
+            if row is None:
+                return False
+            current["id"] = str(row[0])
+            storage.delete(row[3])
+            cur.execute("DELETE FROM ap.intake_held WHERE id = %s", (row[0],))
+            if row[4]:
+                cur.execute("UPDATE ap.intake_messages SET result = 'ignored', reason = 'expired_no_code' "
+                            "WHERE channel_id = %s AND message_id = %s AND result = 'held'", (row[1], row[2]))
+            return True
+
+        try:
+            if not db.transaction(work):
+                break
+            expired += 1
+        except Exception as exc:
+            failed += 1
+            log.error("could not delete held file %s: %s", current.get("id", "?"), type(exc).__name__)
+            if "id" not in current:
+                break                                 # the database itself failed: try again next run
+            skip.append(current["id"])
+    try:
+        db.one("WITH gone AS (DELETE FROM ap.intake_sender_shop WHERE expires_at <= now() RETURNING 1) SELECT count(*) FROM gone")
+    except Exception as exc:
+        log.error("could not forget expired sender shops: %s", type(exc).__name__)
+    return expired, failed
 
 
 # ------------------------------------------------------------------ founder commands (shared by the API and ap_admin.py)

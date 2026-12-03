@@ -81,6 +81,14 @@ def main() -> int:
         values.update({n: env[n] for n in whatsapp})
     elif any(env.get(n) for n in whatsapp):
         raise SystemExit("set all three AUTOPRINT_V4_WHATSAPP_* values in .env, or none; nothing was pushed to Vercel")
+    # AutoPrint's one WhatsApp number (H-25): public, not sensitive (customers see it on the shop page). Digits with
+    # country code, 8 to 15 of them; the API ignores any other value and only shows it when the three above are set.
+    number = env.get("AUTOPRINT_V4_WHATSAPP_NUMBER", "").strip()
+    if number:
+        if not (number.isascii() and number.isdigit() and 8 <= len(number) <= 15):
+            raise SystemExit("AUTOPRINT_V4_WHATSAPP_NUMBER must be digits only with the country code (e.g. 919876543210); "
+                             "nothing was pushed to Vercel")
+        values["AUTOPRINT_V4_WHATSAPP_NUMBER"] = number
     # The maintenance token must also exist locally (git-ignored .env) so scripts can call the protected
     # endpoints. Generate it once, save it, and reuse it unless a new one is requested.
     token = env.get("AUTOPRINT_V4_MAINTENANCE_TOKEN")

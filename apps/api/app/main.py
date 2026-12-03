@@ -85,7 +85,9 @@ def run_maintenance_once(db: Database, storage: Storage) -> dict:
     scheduled workflow, and directly by tests."""
     swept = db.call("sweep")
     deleted, failed = delete_due_documents(db, storage)
-    return {**swept, "documents_deleted": deleted, "documents_failed": failed}
+    held_expired, held_failed = ik.expire_held(db, storage)
+    return {**swept, "documents_deleted": deleted, "documents_failed": failed,
+            "held_expired": held_expired, "held_failed": held_failed}
 
 
 def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tuple[int, int]:
@@ -233,7 +235,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if row is None:
             raise ApiException("shop_not_found")
         return s.ShopPublic(code=code, name=row[0], accepting_orders=bool(row[1]), agent_online=bool(row[2]),
-                            color_available=bool(row[3]))
+                            color_available=bool(row[3]), whatsapp_number=settings.public_whatsapp_number)
 
     @customer.get("/shops/{shop_code}/rates", response_model=s.RateCardPublic, operation_id="getShopRates")
     def get_rates(shop_code: str, response: Response):
@@ -503,6 +505,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if res.get("swept"):
             try:
                 delete_due_documents(db, storage, limit=10)   # at most once a minute, a few objects
+                ik.expire_held(db, storage, limit=10)         # held WhatsApp files past their hour (H-25)
             except Exception as exc:                          # cleanup is retried later; the shop's queue must still arrive
                 log.error("cleanup after poll failed: %s", type(exc).__name__)
         wake = waker.channel(res["shop_code"])
@@ -726,6 +729,9 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                     channel = intake.channel_for_phone_number(m.phone_number_id)
                     if channel is None:
                         log.warning("whatsapp message for a number with no channel")
+                        continue
+                    if m.type == "text" and channel[1] is None:      # AutoPrint's number: a text may carry a shop code
+                        intake.text(channel[0], m.message_id, m.sender, m.text)
                         continue
                     if m.type != "document" or (m.mime_type or "").split(";")[0].strip().lower() != "application/pdf" \
                             or not m.media_id:
@@ -1037,26 +1043,28 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
     # ------------------------------------------------------------ founder: intake channels (scripts/ap_remote.py intake-*)
     @app.post("/v1/internal/intake-channel", include_in_schema=False)
     def intake_channel_add(body: dict, x_maintenance_token: str = Header("")):
-        """Ties a WhatsApp number (kind "whatsapp_cloud", Meta's phone_number_id) or a new generic channel (kind
-        "generic") to a shop. For a generic channel the server makes the token, returns it once and stores its hash."""
+        """Adds a WhatsApp number (kind "whatsapp_cloud", Meta's phone_number_id) or a new generic channel (kind
+        "generic"), tied to a shop, or with no shop_code to none: then it routes each file by shop code (H-25).
+        For a generic channel the server makes the token, returns it once and stores its hash."""
         require_maintenance_token(x_maintenance_token)
         check_text(body)
         kind, label = str(body.get("kind", "")), body.get("label")
+        shop_code = None if body.get("shop_code") in (None, "") else str(body["shop_code"])
         label = None if label is None else str(label)[:80]
         token = None
         if kind == "whatsapp_cloud":
-            res = check(db.call("intake_channel_add", str(body.get("shop_code", "")), kind,
-                                str(body.get("phone_number_id", "")).strip(), None, label))
+            res = check(db.call("intake_channel_add", shop_code, kind, str(body.get("phone_number_id", "")).strip(), None, label))
         elif kind == "generic":
             token = ik.new_generic_token()
-            res = check(db.call("intake_channel_add", str(body.get("shop_code", "")), kind, None, sha256_hex(token), label))
+            res = check(db.call("intake_channel_add", shop_code, kind, None, sha256_hex(token), label))
         else:
             raise ApiException("invalid_request")
         return {"channel_id": res["channel_id"], "shop_code": res["shop_code"], "kind": kind, **({"token": token} if token else {})}
 
     @app.get("/v1/internal/intake-channels", include_in_schema=False)
     def intake_channel_list(shop: Optional[str] = None, x_maintenance_token: str = Header("")):
-        """Every intake channel (or one shop's), without secrets, with the last 7 days' accepted and ignored messages."""
+        """Every intake channel (or one shop's), without secrets, with the last 7 days' counts: accepted, held (routed
+        after hold, still waiting, expired with no code), code texts and ignored."""
         require_maintenance_token(x_maintenance_token)
         return {"channels": check(db.call("intake_channel_list", shop))["channels"]}
 

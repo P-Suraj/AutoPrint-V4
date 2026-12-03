@@ -5,8 +5,10 @@
 -- bot, Twilio, n8n, ...) must be able to plug in the same way. AutoPrint never replies.
 --
 -- What is added:
---   ap.intake_channels       one row ties a channel to a shop. kind 'whatsapp_cloud' holds the shop's Meta
---                            phone_number_id in external_id; kind 'generic' holds only the SHA-256 of its token.
+--   ap.intake_channels       one row per channel. kind 'whatsapp_cloud' holds the Meta phone_number_id in
+--                            external_id; kind 'generic' holds only the SHA-256 of its token. shop_id set: the channel
+--                            belongs to that shop and ignores shop codes. shop_id NULL (H-25, G-46): AutoPrint's own
+--                            number, which routes each file by the shop code in its caption or the sender's last text
 --   ap.intake_messages       one row per message a channel delivered: its id, when, what became of it (accepted,
 --                            ignored, or still being processed) and why. No body, no phone number. The primary key
 --                            (channel, message id) is what stops a retried webhook from making a second job.
@@ -19,6 +21,13 @@
 --   ap.intake_record(...)    writes what became of a message
 --   ap.intake_release(...)   forgets a message still "processing" after a temporary failure, so the retry runs
 --   ap.intake_create_order   ap.create_order plus the three new order fields; notes the order on the claim
+--   ap.intake_held           (H-25, G-46) a PDF that came with no usable shop code: stored like an upload, no order
+--                            yet, for 1 hour. Released to a shop when the sender sends a valid code in that hour, else
+--                            deleted by the cleanup (app/intake.py expire_held) and recorded as expired_no_code.
+--                            Kept: keyed hash of the sender, label, caption without the code. No number, no text.
+--   ap.intake_sender_shop    (H-25, G-46) a sender's current shop on a shop-less channel, set by a text containing
+--                            exactly one valid code, for 1 hour. Keyed by channel and the sender's keyed hash only.
+--   ap.intake_hold_begin / _stored, ap.intake_sender_shop_set / _get   used by app/intake.py
 --   ap.intake_channel_add / _list / _disable   the founder's commands (scripts/ap_admin.py locally,
 --                            scripts/ap_remote.py through the API); no secret is ever returned by them
 --   ap.agent_poll            each job also says "source", "sender_label" and "note" (the text of 0020 plus three values)
@@ -29,7 +38,7 @@
 
 CREATE TABLE IF NOT EXISTS ap.intake_channels (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  shop_id      uuid NOT NULL REFERENCES ap.shops(id),
+  shop_id      uuid REFERENCES ap.shops(id),          -- NULL: routes by shop code (H-25)
   kind         text NOT NULL CHECK (kind IN ('whatsapp_cloud', 'generic')),
   external_id  text CHECK (external_id IS NULL OR length(external_id) BETWEEN 1 AND 64),
   token_hash   text CHECK (token_hash IS NULL OR token_hash ~ '^[0-9a-f]{64}$'),
@@ -41,19 +50,62 @@ CREATE TABLE IF NOT EXISTS ap.intake_channels (
 CREATE UNIQUE INDEX IF NOT EXISTS intake_channels_external_idx ON ap.intake_channels (kind, external_id) WHERE external_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS intake_channels_token_idx ON ap.intake_channels (token_hash) WHERE token_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS intake_channels_shop_idx ON ap.intake_channels (shop_id);
+-- A database that ran the first draft of this file (development and tests only; never applied live).
+ALTER TABLE ap.intake_channels ALTER COLUMN shop_id DROP NOT NULL;
 ALTER TABLE ap.intake_channels ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE IF NOT EXISTS ap.intake_messages (
   channel_id   uuid NOT NULL REFERENCES ap.intake_channels(id),
   message_id   text NOT NULL CHECK (length(message_id) BETWEEN 1 AND 200),
   received_at  timestamptz NOT NULL DEFAULT now(),
-  result       text NOT NULL CHECK (result IN ('processing', 'accepted', 'ignored')),
+  result       text NOT NULL CHECK (result IN ('processing', 'accepted', 'ignored', 'held')),
   reason       text CHECK (reason IS NULL OR length(reason) <= 60),
   order_id     uuid REFERENCES ap.orders(id),
   PRIMARY KEY (channel_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS intake_messages_received_idx ON ap.intake_messages (received_at);
 ALTER TABLE ap.intake_messages ENABLE ROW LEVEL SECURITY;
+-- 'held' (H-25): a file waiting for its shop code. A held file that is routed later becomes 'accepted' with reason
+-- 'routed_after_hold'; one that expires becomes 'ignored' with reason 'expired_no_code'.
+ALTER TABLE ap.intake_messages DROP CONSTRAINT IF EXISTS intake_messages_result_check;
+ALTER TABLE ap.intake_messages ADD CONSTRAINT intake_messages_result_check
+  CHECK (result IN ('processing', 'accepted', 'ignored', 'held'));
+
+-- A file with no usable shop code. stored = false while the file is being written to storage: such a row is never
+-- released, and the cleanup deletes its object (if any) when it expires, so no object is ever left behind. A row is
+-- removed in the same transaction that turns it into a job (its object then belongs to the new document), or by the
+-- cleanup after expires_at, which deletes the object first.
+CREATE TABLE IF NOT EXISTS ap.intake_held (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  channel_id   uuid NOT NULL REFERENCES ap.intake_channels(id),
+  message_id   text NOT NULL CHECK (length(message_id) BETWEEN 1 AND 200),
+  sender_hash  text NOT NULL CHECK (sender_hash ~ '^[0-9a-f]{64}$'),
+  sender_label text CHECK (sender_label IS NULL OR length(sender_label) <= 60),
+  note         text CHECK (note IS NULL OR length(note) <= 200),
+  file_name    text CHECK (file_name IS NULL OR length(file_name) <= 255),
+  source       text NOT NULL CHECK (source IN ('whatsapp', 'intake')),
+  object_key   text NOT NULL UNIQUE,
+  byte_size    bigint NOT NULL CHECK (byte_size > 0),
+  page_count   integer NOT NULL CHECK (page_count > 0),
+  sha256       text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  stored       boolean NOT NULL DEFAULT false,
+  received_at  timestamptz NOT NULL DEFAULT now(),
+  expires_at   timestamptz NOT NULL DEFAULT now() + interval '1 hour'
+);
+CREATE INDEX IF NOT EXISTS intake_held_sender_idx ON ap.intake_held (channel_id, sender_hash, received_at);
+CREATE INDEX IF NOT EXISTS intake_held_expires_idx ON ap.intake_held (expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS intake_held_message_idx ON ap.intake_held (channel_id, message_id) WHERE stored;
+ALTER TABLE ap.intake_held ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS ap.intake_sender_shop (
+  channel_id   uuid NOT NULL REFERENCES ap.intake_channels(id),
+  sender_hash  text NOT NULL CHECK (sender_hash ~ '^[0-9a-f]{64}$'),
+  shop_id      uuid NOT NULL REFERENCES ap.shops(id),
+  expires_at   timestamptz NOT NULL,
+  PRIMARY KEY (channel_id, sender_hash)
+);
+CREATE INDEX IF NOT EXISTS intake_sender_shop_expires_idx ON ap.intake_sender_shop (expires_at);
+ALTER TABLE ap.intake_sender_shop ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE ap.orders ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'web' CHECK (source IN ('web', 'whatsapp', 'intake'));
 ALTER TABLE ap.orders ADD COLUMN IF NOT EXISTS sender_label text CHECK (sender_label IS NULL OR length(sender_label) <= 60);
@@ -65,7 +117,7 @@ DECLARE r text;
 BEGIN
   FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
-      EXECUTE format('REVOKE ALL ON ap.intake_channels, ap.intake_messages FROM %I', r);
+      EXECUTE format('REVOKE ALL ON ap.intake_channels, ap.intake_messages, ap.intake_held, ap.intake_sender_shop FROM %I', r);
     END IF;
   END LOOP;
 END $$;
@@ -121,15 +173,70 @@ BEGIN
   RETURN res;
 END $$;
 
+-- ---------------------------------------------------------------- held files and a sender's current shop (H-25)
+-- Starts holding a file: a row with stored = false, before the file is written. 'held_full' when this sender already
+-- has p_cap files held on this channel (so held storage cannot be flooded). The per-sender lock makes the count exact.
+CREATE OR REPLACE FUNCTION ap.intake_hold_begin(p_channel_id uuid, p_message_id text, p_sender_hash text, p_sender_label text,
+                                                p_note text, p_file_name text, p_source text, p_object_key text,
+                                                p_bytes bigint, p_pages integer, p_sha256 text, p_cap integer)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE new_id uuid;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('intake-held|' || p_channel_id::text || '|' || p_sender_hash, 0));
+  IF (SELECT count(*) FROM ap.intake_held WHERE channel_id = p_channel_id AND sender_hash = p_sender_hash
+        AND expires_at > now()) >= p_cap THEN
+    RETURN jsonb_build_object('result', 'held_full');
+  END IF;
+  INSERT INTO ap.intake_held (channel_id, message_id, sender_hash, sender_label, note, file_name, source, object_key,
+                              byte_size, page_count, sha256)
+  VALUES (p_channel_id, left(p_message_id, 200), p_sender_hash, NULLIF(left(btrim(p_sender_label), 60), ''),
+          NULLIF(left(btrim(p_note), 200), ''), NULLIF(left(btrim(p_file_name), 255), ''), p_source, p_object_key,
+          p_bytes, p_pages, p_sha256)
+  RETURNING id INTO new_id;
+  RETURN jsonb_build_object('result', 'ok', 'held_id', new_id);
+END $$;
+
+-- The file is in storage: the row may now be released, and the message is recorded as held (one transaction).
+CREATE OR REPLACE FUNCTION ap.intake_hold_stored(p_held_id uuid) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE h ap.intake_held%ROWTYPE;
+BEGIN
+  UPDATE ap.intake_held SET stored = true WHERE id = p_held_id AND NOT stored RETURNING * INTO h;
+  IF FOUND THEN
+    PERFORM ap.intake_record(h.channel_id, h.message_id, 'held', 'no_code', NULL);
+  END IF;
+END $$;
+
+-- A text with exactly one valid code: that shop is the sender's current shop on this channel for 1 hour.
+CREATE OR REPLACE FUNCTION ap.intake_sender_shop_set(p_channel_id uuid, p_sender_hash text, p_shop_code text)
+RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE shop uuid;
+BEGIN
+  SELECT id INTO shop FROM ap.shops WHERE code = upper(btrim(p_shop_code)) AND is_active;
+  IF NOT FOUND THEN RETURN false; END IF;
+  INSERT INTO ap.intake_sender_shop (channel_id, sender_hash, shop_id, expires_at)
+  VALUES (p_channel_id, p_sender_hash, shop, now() + interval '1 hour')
+  ON CONFLICT (channel_id, sender_hash) DO UPDATE SET shop_id = EXCLUDED.shop_id, expires_at = EXCLUDED.expires_at;
+  RETURN true;
+END $$;
+
+-- The sender's current shop code, or NULL (none, expired, or the shop no longer takes orders).
+CREATE OR REPLACE FUNCTION ap.intake_sender_shop_get(p_channel_id uuid, p_sender_hash text) RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT s.code FROM ap.intake_sender_shop x JOIN ap.shops s ON s.id = x.shop_id
+   WHERE x.channel_id = p_channel_id AND x.sender_hash = p_sender_hash AND x.expires_at > now() AND s.is_active
+$$;
+
 -- ---------------------------------------------------------------- founder commands
 -- p_kind 'whatsapp_cloud' takes p_external_id (Meta's phone_number_id, digits); 'generic' takes p_token_hash (the
--- caller generates the token, shows it once and passes only its SHA-256).
+-- caller generates the token, shows it once and passes only its SHA-256). p_shop_code NULL or empty: a channel with no
+-- shop, which routes each file by shop code (H-25).
 CREATE OR REPLACE FUNCTION ap.intake_channel_add(p_shop_code text, p_kind text, p_external_id text, p_token_hash text, p_label text)
 RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE shop uuid; new_id uuid;
 BEGIN
-  SELECT id INTO shop FROM ap.shops WHERE code = upper(btrim(p_shop_code));
-  IF NOT FOUND THEN RETURN jsonb_build_object('result', 'shop_not_found'); END IF;
+  IF NULLIF(btrim(p_shop_code), '') IS NOT NULL THEN
+    SELECT id INTO shop FROM ap.shops WHERE code = upper(btrim(p_shop_code));
+    IF NOT FOUND THEN RETURN jsonb_build_object('result', 'shop_not_found'); END IF;
+  END IF;
   IF p_kind = 'whatsapp_cloud' THEN
     IF p_external_id IS NULL OR p_external_id !~ '^[0-9]{1,40}$' THEN RETURN jsonb_build_object('result', 'invalid_items'); END IF;
     IF EXISTS (SELECT 1 FROM ap.intake_channels WHERE kind = 'whatsapp_cloud' AND external_id = p_external_id) THEN
@@ -145,21 +252,31 @@ BEGIN
     RETURN jsonb_build_object('result', 'invalid_items');
   END IF;
   PERFORM ap.log_event('intake.channel_added', 'founder', NULL, shop, NULL, NULL, NULL, jsonb_build_object('channel_id', new_id, 'kind', p_kind));
-  RETURN jsonb_build_object('result', 'ok', 'channel_id', new_id, 'shop_code', upper(btrim(p_shop_code)), 'kind', p_kind);
+  RETURN jsonb_build_object('result', 'ok', 'channel_id', new_id,
+                            'shop_code', CASE WHEN shop IS NULL THEN NULL ELSE upper(btrim(p_shop_code)) END, 'kind', p_kind);
 END $$;
 
--- Every channel (of one shop, or all when p_shop_code is NULL), without the token hash: id, shop, kind, the WhatsApp
--- phone_number_id (not a secret), label, on or off, created, and the last 7 days' accepted and ignored messages.
+-- Every channel (of one shop, or all when p_shop_code is NULL; a shop-less channel only in the full list), without the
+-- token hash: id, shop (NULL: routes by code), kind, the WhatsApp phone_number_id (not a secret), label, on or off,
+-- created, and the last 7 days' messages: accepted (jobs made, of which routed after being held), held (all files held,
+-- of which still waiting and expired with no code), code texts (texts that set a sender's shop), ignored (the rest).
 CREATE OR REPLACE FUNCTION ap.intake_channel_list(p_shop_code text) RETURNS jsonb LANGUAGE sql STABLE AS $$
   SELECT jsonb_build_object('result', 'ok', 'channels', COALESCE(jsonb_agg(jsonb_build_object(
            'channel_id', c.id, 'shop_code', s.code, 'kind', c.kind, 'phone_number_id', c.external_id, 'label', c.label,
            'enabled', c.enabled, 'created_at', c.created_at,
-           'accepted_7d', (SELECT count(*) FROM ap.intake_messages m WHERE m.channel_id = c.id AND m.result = 'accepted'
-                             AND m.received_at > now() - interval '7 days'),
-           'ignored_7d', (SELECT count(*) FROM ap.intake_messages m WHERE m.channel_id = c.id AND m.result = 'ignored'
-                            AND m.received_at > now() - interval '7 days'))
-         ORDER BY s.code, c.created_at), '[]'::jsonb))
-    FROM ap.intake_channels c JOIN ap.shops s ON s.id = c.shop_id
+           'accepted_7d', n.accepted, 'routed_after_hold_7d', n.routed, 'held_7d', n.routed + n.waiting + n.expired,
+           'held_now', n.waiting, 'expired_no_code_7d', n.expired, 'code_texts_7d', n.code_texts, 'ignored_7d', n.ignored)
+         ORDER BY s.code NULLS FIRST, c.created_at), '[]'::jsonb))
+    FROM ap.intake_channels c LEFT JOIN ap.shops s ON s.id = c.shop_id
+    CROSS JOIN LATERAL (
+      SELECT count(*) FILTER (WHERE m.result = 'accepted') AS accepted,
+             count(*) FILTER (WHERE m.result = 'accepted' AND m.reason = 'routed_after_hold') AS routed,
+             count(*) FILTER (WHERE m.result = 'held') AS waiting,
+             count(*) FILTER (WHERE m.result = 'ignored' AND m.reason = 'expired_no_code') AS expired,
+             count(*) FILTER (WHERE m.result = 'ignored' AND m.reason = 'shop_code') AS code_texts,
+             count(*) FILTER (WHERE m.result = 'ignored' AND m.reason IS DISTINCT FROM 'expired_no_code'
+                                AND m.reason IS DISTINCT FROM 'shop_code') AS ignored
+        FROM ap.intake_messages m WHERE m.channel_id = c.id AND m.received_at > now() - interval '7 days') n
    WHERE p_shop_code IS NULL OR s.code = upper(btrim(p_shop_code))
 $$;
 

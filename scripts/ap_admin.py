@@ -5,8 +5,9 @@
   python scripts/ap_admin.py issue-code   --shop TST001 [--minutes 30]
   python scripts/ap_admin.py jobs         --shop TST001 [--hours 24]
   python scripts/ap_admin.py revoke-device --device <uuid>
-  python scripts/ap_admin.py intake-add-whatsapp --shop TST001 --phone-number-id 123456789012345 [--label "shop number"]
-  python scripts/ap_admin.py intake-add-generic  --shop TST001 [--label "email bot"]     (prints its token once)
+  python scripts/ap_admin.py intake-add-whatsapp --phone-number-id 123456789012345 [--shop TST001] [--label "shop number"]
+  python scripts/ap_admin.py intake-add-generic  [--shop TST001] [--label "email bot"]   (prints its token once)
+      (no --shop: AutoPrint's own channel, which routes each PDF to a shop by the shop code; H-25)
   python scripts/ap_admin.py intake-list         [--shop TST001]
   python scripts/ap_admin.py intake-disable      --channel <uuid>
 
@@ -108,7 +109,7 @@ def _intake_call(conn, sql: str, args: tuple) -> dict:
 
 
 _INTAKE_REFUSALS = {"shop_not_found": "no shop with that code",
-                    "channel_exists": "that WhatsApp number is already tied to a shop (see intake-list)",
+                    "channel_exists": "that WhatsApp number already has a channel (see intake-list)",
                     "invalid_items": "the phone_number_id is the long number Meta shows for the WhatsApp number (digits only)",
                     "channel_not_found": "no enabled channel with that id"}
 
@@ -119,16 +120,18 @@ def _intake_ok(res: dict) -> dict:
     return res
 
 
-def intake_add_whatsapp(conn, shop_code: str, phone_number_id: str, label: str | None = None) -> str:
-    """Ties a WhatsApp Business number (Meta's phone_number_id, digits) to a shop. Not a secret. Same SQL function as
+def intake_add_whatsapp(conn, shop_code: str | None, phone_number_id: str, label: str | None = None) -> str:
+    """Adds a WhatsApp Business number (Meta's phone_number_id, digits; not a secret), tied to a shop, or with
+    shop_code None to no shop: AutoPrint's number, which routes each PDF by shop code (H-25). Same SQL function as
     scripts/ap_remote.py intake-add-whatsapp (through the API)."""
     res = _intake_call(conn, "SELECT ap.intake_channel_add(%s, 'whatsapp_cloud', %s, NULL, %s)",
                        (shop_code, phone_number_id.strip(), label))
     return str(_intake_ok(res)["channel_id"])
 
 
-def intake_add_generic(conn, shop_code: str, label: str | None = None) -> tuple[str, str]:
-    """A channel for any other service. Returns (channel id, token); only the token's SHA-256 is stored."""
+def intake_add_generic(conn, shop_code: str | None, label: str | None = None) -> tuple[str, str]:
+    """A channel for any other service (shop_code None: routes by shop code). Returns (channel id, token); only the
+    token's SHA-256 is stored."""
     token = new_generic_token()
     res = _intake_call(conn, "SELECT ap.intake_channel_add(%s, 'generic', NULL, %s, %s)", (shop_code, sha256_hex(token), label))
     return str(_intake_ok(res)["channel_id"]), token
@@ -144,12 +147,19 @@ def intake_disable(conn, channel_id: str) -> None:
 
 
 def render_intake_channels(channels: list[dict]) -> str:
-    """One line per channel; shared with scripts/ap_remote.py."""
+    """One line per channel; shared with scripts/ap_remote.py. A channel with no shop shows "by code" (H-25)."""
     if not channels:
         return "no intake channels"
-    return "\n".join("  ".join([c["channel_id"], c["shop_code"], c["kind"], c["phone_number_id"] or "-", c["label"] or "-",
-                                "on" if c["enabled"] else "OFF", str(c["created_at"])[:10],
-                                f"7d: {c['accepted_7d']} accepted, {c['ignored_7d']} ignored"]) for c in channels)
+
+    def counts(c: dict) -> str:
+        out = f"7d: {c['accepted_7d']} accepted"
+        if not c["shop_code"] or c.get("held_7d"):
+            out += (f" ({c['routed_after_hold_7d']} after hold), {c['held_7d']} held ({c['held_now']} waiting, "
+                    f"{c['expired_no_code_7d']} expired_no_code), {c['code_texts_7d']} code texts")
+        return out + f", {c['ignored_7d']} ignored"
+    return "\n".join("  ".join([c["channel_id"], c["shop_code"] or "by code", c["kind"], c["phone_number_id"] or "-",
+                                c["label"] or "-", "on" if c["enabled"] else "OFF", str(c["created_at"])[:10], counts(c)])
+                     for c in channels)
 
 
 def show_pairing(conn, code: str) -> dict:
@@ -175,8 +185,8 @@ def main(argv=None) -> int:
     a = sub.add_parser("show-pairing"); a.add_argument("--code", required=True)
     a = sub.add_parser("issue-shop-link"); a.add_argument("--shop", required=True); a.add_argument("--label", default="owner")
     a = sub.add_parser("approve-pairing"); a.add_argument("--code", required=True); a.add_argument("--shop", required=True)
-    a = sub.add_parser("intake-add-whatsapp"); a.add_argument("--shop", required=True); a.add_argument("--phone-number-id", required=True); a.add_argument("--label")
-    a = sub.add_parser("intake-add-generic"); a.add_argument("--shop", required=True); a.add_argument("--label")
+    a = sub.add_parser("intake-add-whatsapp"); a.add_argument("--shop"); a.add_argument("--phone-number-id", required=True); a.add_argument("--label")
+    a = sub.add_parser("intake-add-generic"); a.add_argument("--shop"); a.add_argument("--label")
     a = sub.add_parser("intake-list"); a.add_argument("--shop")
     a = sub.add_parser("intake-disable"); a.add_argument("--channel", required=True)
     args = p.parse_args(argv)
@@ -204,12 +214,14 @@ def main(argv=None) -> int:
             print(f"  https://autoprint-v4.vercel.app/shop#key={key}")
         elif args.cmd == "intake-add-whatsapp":
             cid = intake_add_whatsapp(conn, args.shop, args.phone_number_id, args.label)
-            print(f"WhatsApp channel {cid} added for shop {args.shop.upper()}.")
+            print(f"WhatsApp channel {cid} added " + (f"for shop {args.shop.upper()}." if args.shop else
+                  "with no shop: each PDF goes to the shop whose code is in its caption or the sender's last text."))
             print("It works once AUTOPRINT_V4_WHATSAPP_APP_SECRET, _ACCESS_TOKEN and _VERIFY_TOKEN are set on the site and Meta's")
             print("webhook points at https://autoprint-v4.vercel.app/v1/intake/whatsapp (field: messages).")
         elif args.cmd == "intake-add-generic":
             cid, token = intake_add_generic(conn, args.shop, args.label)
-            print(f"Generic channel {cid} added for shop {args.shop.upper()}.")
+            print(f"Generic channel {cid} added " + (f"for shop {args.shop.upper()}." if args.shop else
+                  "with no shop: each file goes to the shop whose code is in its note."))
             print("Token (shown once; only its hash is stored; send it as the X-Intake-Token header):")
             print(f"  {token}")
         elif args.cmd == "intake-list":

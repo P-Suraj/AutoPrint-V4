@@ -740,7 +740,8 @@ export interface components {
          * IntakeResult
          * @description Answer of the generic intake endpoint. accepted: a job now waits for the shopkeeper's approval. duplicate: this
          *     message id was seen before; nothing new was made. ignored: not a job (reason says why: file_not_pdf, pdf_unreadable,
-         *     pdf_encrypted, file_too_large, rate_limited, queue_full, no_rate_card, shop_not_accepting, ...).
+         *     pdf_encrypted, file_too_large, rate_limited, queue_full, no_rate_card, shop_not_accepting, ...). held (a channel with
+         *     no shop only): no usable shop code in the note; the file is kept 1 hour for a code from the same sender_ref.
          */
         IntakeResult: {
             /** Order Short Code */
@@ -749,7 +750,7 @@ export interface components {
             reason?: string | null;
             /**
              * Result
-             * @description accepted | duplicate | ignored
+             * @description accepted | duplicate | ignored | held
              */
             result: string;
         };
@@ -1193,6 +1194,11 @@ export interface components {
             color_available: boolean;
             /** Name */
             name: string;
+            /**
+             * Whatsapp Number
+             * @description AutoPrint's WhatsApp number (digits with country code, e.g. 919876543210) that routes a PDF to a shop by its code; null when WhatsApp intake is not set up
+             */
+            whatsapp_number?: string | null;
         };
         /**
          * ShopSettings

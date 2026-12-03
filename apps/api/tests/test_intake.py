@@ -532,3 +532,358 @@ def test_the_order_is_noted_on_the_claim_before_the_file_is_stored(client, gener
     monkeypatch.setattr(ik.Intake, "_record_quietly", spy)
     assert post_generic(client, generic["token"], msg_id="crash-1").json()["result"] == "ignored"
     assert seen["row"] == [("processing", True)]                               # the order was noted on the claim already
+
+
+# ================================================================== one AutoPrint number, routed by shop code (H-25, G-46)
+from dbtools import Shop  # noqa: E402
+from sample_data import RULES  # noqa: E402
+
+
+@pytest.mark.parametrize("text,valid,code,rest", [
+    ("ABC123", {"ABC123"}, "ABC123", None),
+    ("abc123 2 copies", {"ABC123"}, "ABC123", "2 copies"),
+    ("please Abc 123 colour", {"ABC123"}, "ABC123", "please colour"),
+    ("ABC-123 both sides", {"ABC123"}, "ABC123", "both sides"),
+    ("abc–123", {"ABC123"}, "ABC123", None),                     # an en dash
+    ("ABC  123", {"ABC123"}, None, "ABC  123"),                  # two spaces: not a code
+    ("xABC123", {"ABC123"}, None, "xABC123"),                    # not a word on its own
+    ("ABC1234", {"ABC123"}, None, "ABC1234"),
+    ("ABC123 ABC123", {"ABC123"}, "ABC123", None),               # the same code twice is one code
+    ("ABC123 XYZ789 2 copies", {"ABC123", "XYZ789"}, None, "2 copies"),   # two valid codes: none, both cut out
+    ("ABC123 pgs 123", {"ABC123"}, "ABC123", "pgs 123"),         # PGS123 is not a shop: left for the page reader
+    ("ZZZ999", set(), None, "ZZZ999"),                          # no such shop
+    (None, {"ABC123"}, None, None),
+])
+def test_shop_code_in_text(text, valid, code, rest):
+    assert ik.pick_code(text, valid) == (code, rest)
+
+
+def test_code_digits_are_not_read_as_copies_or_pages():
+    _, rest = ik.pick_code("xyz 002 copies 3 p 1-2", {"XYZ002"})
+    c = ik.parse_caption(rest)
+    assert (c.copies, c.page_range) == (3, "1-2")
+    assert ik.parse_caption("xyz 002 copies 3").copies == 2      # what would happen without cutting the code out
+
+
+def coded_shop(raw_db, digits=None):
+    s = Shop(raw_db)
+    if digits:
+        code = s.code[:3] + digits
+        raw_db.run("UPDATE ap.shops SET code = %s WHERE id = %s", (code, s.id))
+        s.code = code
+    raw_db.run("UPDATE ap.rate_cards SET rules = %s::jsonb WHERE shop_id = %s", (json.dumps(RULES), s.id))
+    return s
+
+
+@pytest.fixture
+def routed(raw_db):
+    """AutoPrint's own number: a WhatsApp channel with no shop."""
+    pnid = str(uuid.uuid4().int)[:15]
+    cid = raw_db.one("INSERT INTO ap.intake_channels (shop_id, kind, external_id) VALUES (NULL, 'whatsapp_cloud', %s) RETURNING id",
+                     (pnid,))
+    return {"id": cid, "pnid": pnid}
+
+
+def text_message(body, msg_id=None, sender=PHONE):
+    return {"from": sender, "id": msg_id or f"wamid.{uuid.uuid4().hex}", "timestamp": "1700000000", "type": "text",
+            "text": {"body": body}}
+
+
+def held_rows(raw_db, channel_id):
+    return raw_db.rows("SELECT message_id, note, stored, object_key FROM ap.intake_held WHERE channel_id = %s ORDER BY received_at",
+                       (channel_id,))
+
+
+def items_of(raw_db, shop):
+    return raw_db.rows("SELECT qi.copies, qi.color, qi.duplex, qi.page_range, o.sender_note FROM ap.quote_items qi "
+                       "JOIN ap.quotes q ON q.id = qi.quote_id JOIN ap.orders o ON o.id = q.order_id WHERE o.shop_id = %s "
+                       "ORDER BY o.created_at", (shop.id,))
+
+
+@pytest.mark.parametrize("style", ["plain", "lower_space", "dash"])
+def test_code_in_caption_routes_the_file(wa, routed, graph, raw_db, shop, style):
+    code = {"plain": shop.code, "lower_space": f"{shop.code[:3].lower()} {shop.code[3:]}", "dash": f"{shop.code[:3]}-{shop.code[3:]}"}[style]
+    graph.files["1001"] = pdfs.blank(3)
+    msg = pdf_message("1001", caption=f"{code} 2 copies colour")
+    assert send(wa, notification(routed["pnid"], msg)).status_code == 200
+    assert items_of(raw_db, shop) == [(2, True, False, None, "2 copies colour")]
+    assert message_row(raw_db, routed["id"], msg["id"]) == [("accepted", None, True)]
+    assert Agent(wa, shop, raw_db).poll().json()["jobs"][0]["note"] == "2 copies colour"
+
+
+def test_code_digits_in_a_caption_do_not_change_copies(wa, routed, graph, raw_db):
+    s = coded_shop(raw_db, "002")
+    graph.files["1002"] = pdfs.blank(4)
+    assert send(wa, notification(routed["pnid"], pdf_message("1002", caption=f"{s.code[:3].lower()} 002 copies 3"))).status_code == 200
+    assert items_of(raw_db, s) == [(3, False, False, None, "copies 3")]
+
+
+@pytest.mark.parametrize("case", ["no_caption", "unknown_code", "inactive_shop", "two_codes"])
+def test_no_usable_code_holds_the_file(wa, routed, graph, raw_db, shop, case, wa_settings):
+    other = coded_shop(raw_db)
+    caption = {"no_caption": None, "unknown_code": "QQQ000 please", "inactive_shop": f"{other.code} please",
+               "two_codes": f"{shop.code} {other.code} please"}[case]
+    if case == "inactive_shop":
+        raw_db.run("UPDATE ap.shops SET is_active = false WHERE id = %s", (other.id,))
+    graph.files["1003"] = pdfs.blank(2)
+    msg = pdf_message("1003", caption=caption)
+    assert send(wa, notification(routed["pnid"], msg)).status_code == 200
+    assert orders_of(raw_db, shop) == [] and orders_of(raw_db, other) == []
+    assert message_row(raw_db, routed["id"], msg["id"]) == [("held", "no_code", False)]
+    rows = held_rows(raw_db, routed["id"])
+    assert len(rows) == 1 and rows[0][2] is True
+    expected_note = {"no_caption": None, "unknown_code": "QQQ000 please", "inactive_shop": f"{other.code} please",
+                     "two_codes": "please"}[case]
+    assert rows[0][1] == expected_note
+    assert (Path(wa_settings.local_storage_dir) / rows[0][3]).read_bytes() == graph.files["1003"]
+    # a retried delivery is a duplicate and holds nothing new
+    assert send(wa, notification(routed["pnid"], msg)).status_code == 200
+    assert len(held_rows(raw_db, routed["id"])) == 1
+
+
+def test_text_code_then_pdf_routes(wa, routed, graph, raw_db, shop):
+    t = text_message(f"hi, shop {shop.code.lower()} please")
+    assert send(wa, notification(routed["pnid"], t)).status_code == 200
+    assert message_row(raw_db, routed["id"], t["id"]) == [("ignored", "shop_code", False)]
+    graph.files["1004"] = pdfs.blank(1)
+    msg = pdf_message("1004", caption="both sides")
+    assert send(wa, notification(routed["pnid"], msg)).status_code == 200
+    assert items_of(raw_db, shop) == [(1, False, True, None, "both sides")]
+    assert held_rows(raw_db, routed["id"]) == []
+    # a text without a code changes nothing and is ignored as before
+    t2 = text_message("thanks!")
+    assert send(wa, notification(routed["pnid"], t2)).status_code == 200
+    assert message_row(raw_db, routed["id"], t2["id"]) == [("ignored", "type_text", False)]
+
+
+def test_pdf_then_text_code_releases_held_files_oldest_first_once(wa, routed, graph, raw_db, shop, wa_settings):
+    graph.files["1005"], graph.files["1006"] = pdfs.blank(2), pdfs.blank(3)
+    first, second = pdf_message("1005", caption="2 copies"), pdf_message("1006", caption="pages 1-2")
+    assert send(wa, notification(routed["pnid"], first)).status_code == 200
+    assert send(wa, notification(routed["pnid"], second)).status_code == 200
+    keys = [r[3] for r in held_rows(raw_db, routed["id"])]
+    assert len(keys) == 2 and orders_of(raw_db, shop) == []
+    t = text_message(shop.code)
+    payload = notification(routed["pnid"], t)
+    assert send(wa, payload).status_code == 200
+    assert items_of(raw_db, shop) == [(2, False, False, None, "2 copies"), (1, False, False, "1-2", "pages 1-2")]
+    assert held_rows(raw_db, routed["id"]) == []
+    for m in (first, second):
+        assert raw_db.rows("SELECT result, reason, order_id IS NOT NULL FROM ap.intake_messages WHERE channel_id = %s "
+                           "AND message_id = %s", (routed["id"], m["id"])) == [("accepted", "routed_after_hold", True)]
+    # the stored objects became the documents (not copied, not deleted)
+    assert sorted(r[0] for r in raw_db.rows("SELECT d.object_key FROM ap.documents d JOIN ap.orders o ON o.id = d.order_id "
+                                            "WHERE o.shop_id = %s", (shop.id,))) == sorted(keys)
+    for k in keys:
+        assert (Path(wa_settings.local_storage_dir) / k).exists()
+    # the text delivered again, and another text with the code: still exactly two jobs
+    assert send(wa, payload).status_code == 200
+    assert send(wa, notification(routed["pnid"], text_message(shop.code))).status_code == 200
+    assert len(orders_of(raw_db, shop)) == 2
+    jobs = Agent(wa, shop, raw_db).poll().json()["jobs"]
+    assert [j["note"] for j in jobs] == ["2 copies", "pages 1-2"] and {j["source"] for j in jobs} == {"whatsapp"}
+
+
+def test_a_later_caption_code_releases_held_files(wa, routed, graph, raw_db, shop):
+    graph.files["1007"], graph.files["1008"] = pdfs.blank(1), pdfs.blank(1)
+    assert send(wa, notification(routed["pnid"], pdf_message("1007", caption="colour"))).status_code == 200
+    assert send(wa, notification(routed["pnid"], pdf_message("1008", caption=f"{shop.code}"))).status_code == 200
+    assert sorted(i[1] for i in items_of(raw_db, shop)) == [False, True] and held_rows(raw_db, routed["id"]) == []
+
+
+def test_concurrent_releases_make_one_job_per_held_file(wa, routed, graph, raw_db, shop, wa_settings):
+    import threading
+    from app.db import Database
+    from app.main import make_storage
+
+    class NoWake:
+        def send(self, code):
+            return True
+    for i in range(4):
+        graph.files[f"20{i}"] = pdfs.blank(1)
+        assert send(wa, notification(routed["pnid"], pdf_message(f"20{i}"))).status_code == 200
+    assert len(held_rows(raw_db, routed["id"])) == 4
+    sender = ik.sender_hash(wa_settings.limiter_secret, PHONE)
+    intakes = [ik.Intake(Database(wa_settings.database_url), make_storage(wa_settings), NoWake(), wa_settings.limiter_secret,
+                         wa_settings.max_upload_bytes) for _ in range(3)]
+    start, made, errors = threading.Barrier(3), [], []
+
+    def run(it):
+        start.wait()
+        try:
+            made.append(it.release(str(routed["id"]), sender, shop.code))
+        except Exception as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+    threads = [threading.Thread(target=run, args=(it,)) for it in intakes]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    for it in intakes:
+        it.db.close()
+    assert errors == [] and sum(made) == 4
+    assert len(orders_of(raw_db, shop)) == 4
+    assert raw_db.one("SELECT count(*) FROM ap.jobs WHERE shop_id = %s", (shop.id,)) == 4
+    assert held_rows(raw_db, routed["id"]) == []
+
+
+def test_held_file_expires_and_is_deleted(wa_settings, wa, routed, graph, raw_db, shop):
+    from app.db import Database
+    from app.main import make_storage, run_maintenance_once
+    graph.files["1009"] = pdfs.blank(1)
+    msg = pdf_message("1009")
+    assert send(wa, notification(routed["pnid"], msg)).status_code == 200
+    key = held_rows(raw_db, routed["id"])[0][3]
+    # a row whose file was never stored (a process that died mid-hold) is cleaned up the same way
+    raw_db.run("INSERT INTO ap.intake_held (channel_id, message_id, sender_hash, source, object_key, byte_size, page_count, sha256) "
+               "VALUES (%s, 'wamid.died', %s, 'whatsapp', 'held/never-written.pdf', 1, 1, %s)", (routed["id"], "0" * 64, "0" * 64))
+    root = Path(wa_settings.local_storage_dir)
+    assert (root / key).exists()
+    db = Database(wa_settings.database_url)
+    try:
+        assert run_maintenance_once(db, make_storage(wa_settings))["held_expired"] == 0       # not yet
+        raw_db.run("UPDATE ap.intake_held SET expires_at = now() - interval '1 second' WHERE channel_id = %s", (routed["id"],))
+        out = run_maintenance_once(db, make_storage(wa_settings))
+    finally:
+        db.close()
+    assert out["held_expired"] == 2 and out["held_failed"] == 0
+    assert not (root / key).exists() and held_rows(raw_db, routed["id"]) == []
+    assert message_row(raw_db, routed["id"], msg["id"]) == [("ignored", "expired_no_code", False)]
+    # a code arriving after the hour finds nothing to release
+    assert send(wa, notification(routed["pnid"], text_message(shop.code))).status_code == 200
+    assert orders_of(raw_db, shop) == []
+
+
+def test_held_files_per_sender_are_capped(wa, routed, graph, raw_db, monkeypatch):
+    monkeypatch.setattr(ik, "HELD_PER_SENDER", 2)
+    graph.files["1010"] = pdfs.blank(1)
+    msgs = [pdf_message("1010") for _ in range(3)]
+    assert send(wa, notification(routed["pnid"], *msgs)).status_code == 200
+    assert len(held_rows(raw_db, routed["id"])) == 2
+    assert message_row(raw_db, routed["id"], msgs[2]["id"]) == [("ignored", "held_full", False)]
+
+
+def test_a_shop_channel_ignores_codes(wa, channel, graph, raw_db, shop):
+    other = coded_shop(raw_db)
+    graph.files["1011"] = pdfs.blank(1)
+    assert send(wa, notification(channel["pnid"], pdf_message("1011", caption=f"{other.code} 2 copies"))).status_code == 200
+    assert items_of(raw_db, shop) == [(2, False, False, None, f"{other.code} 2 copies")] and orders_of(raw_db, other) == []
+    t = text_message(other.code)
+    assert send(wa, notification(channel["pnid"], t)).status_code == 200
+    assert message_row(raw_db, channel["id"], t["id"]) == [("ignored", "type_text", False)]
+    assert raw_db.one("SELECT count(*) FROM ap.intake_sender_shop WHERE channel_id = %s", (channel["id"],)) == 0
+
+
+def test_generic_channel_without_a_shop_routes_by_note(client, raw_db, shop):
+    token = "apin_" + uuid.uuid4().hex
+    raw_db.one("INSERT INTO ap.intake_channels (shop_id, kind, token_hash) VALUES (NULL, 'generic', %s) RETURNING id",
+               (hashlib.sha256(token.encode()).hexdigest(),))
+    r = post_generic(client, token, msg_id="g-1", sender_ref="a@example.com", note=f"{shop.code} 2 copies")
+    assert r.json()["result"] == "accepted"
+    r = post_generic(client, token, msg_id="g-2", sender_ref="a@example.com", note="no code")
+    assert r.json() == {"result": "held", "reason": "no_code", "order_short_code": None}
+    r = post_generic(client, token, msg_id="g-3", note="no code and no sender")
+    assert r.json()["result"] == "ignored" and r.json()["reason"] == "no_code"
+    r = post_generic(client, token, msg_id="g-4", sender_ref="a@example.com", note=shop.code)   # releases g-2 too
+    assert r.json()["result"] == "accepted" and len(orders_of(raw_db, shop)) == 3
+
+
+def test_intake_list_counts_for_a_routed_channel(wa, wa_settings, routed, graph, raw_db, shop):
+    for mid in ("3001", "3002", "3003"):
+        graph.files[mid] = pdfs.blank(1)
+    send(wa, notification(routed["pnid"], pdf_message("3001", caption=shop.code)))           # accepted
+    send(wa, notification(routed["pnid"], pdf_message("3002")))                              # held, will expire
+    raw_db.run("UPDATE ap.intake_held SET expires_at = now() - interval '1 second' WHERE channel_id = %s", (routed["id"],))
+    send(wa, notification(routed["pnid"], pdf_message("3003")))                              # held, then routed
+    send(wa, notification(routed["pnid"], text_message("hello")))                            # ignored
+    send(wa, notification(routed["pnid"], text_message(shop.code)))                          # code text: routes 3003
+    rows = [c for c in raw_db.call("intake_channel_list", None)["channels"] if c["channel_id"] == str(routed["id"])]
+    assert len(rows) == 1
+    c = rows[0]
+    assert c["shop_code"] is None
+    # 3002 is past its hour but the cleanup has not run: still counted as waiting
+    assert (c["accepted_7d"], c["routed_after_hold_7d"], c["held_7d"], c["held_now"], c["expired_no_code_7d"],
+            c["code_texts_7d"], c["ignored_7d"]) == (2, 1, 2, 1, 0, 1, 1)
+    line = ap_admin.render_intake_channels(rows)
+    assert "by code" in line and "2 accepted (1 after hold), 2 held (1 waiting, 0 expired_no_code), 1 code texts, 1 ignored" in line
+    with_cleanup = [c for c in _list_after_cleanup(wa_settings, raw_db) if c["channel_id"] == str(routed["id"])][0]
+    assert (with_cleanup["held_7d"], with_cleanup["held_now"], with_cleanup["expired_no_code_7d"]) == (2, 0, 1)
+
+
+def _list_after_cleanup(settings, raw_db):
+    from app.db import Database
+    from app.main import make_storage, run_maintenance_once
+    db = Database(settings.database_url)
+    try:
+        run_maintenance_once(db, make_storage(settings))
+    finally:
+        db.close()
+    return raw_db.call("intake_channel_list", None)["channels"]
+
+
+def test_founder_commands_add_channels_without_a_shop(founder, api_db_url, monkeypatch, capsys):
+    import psycopg2
+    import ap_remote
+    for attr, value in (("HTTP", founder), ("BASE", ""), ("token", lambda: "m" * 40)):
+        monkeypatch.setattr(ap_remote, attr, value)
+    pnid = str(uuid.uuid4().int)[:15]
+    assert ap_remote.main(["intake-add-whatsapp", "--phone-number-id", pnid, "--label", "AutoPrint"]) == 0
+    assert "with no shop" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as again:                       # one channel per phone_number_id
+        ap_remote.main(["intake-add-whatsapp", "--phone-number-id", pnid])
+    assert "channel_exists" in str(again.value)
+    assert ap_remote.main(["intake-add-generic"]) == 0
+    assert "with no shop" in capsys.readouterr().out
+    assert ap_remote.main(["intake-list"]) == 0
+    listed = capsys.readouterr().out
+    assert pnid in listed and "by code" in listed
+    conn = psycopg2.connect(api_db_url)
+    try:
+        cid = ap_admin.intake_add_whatsapp(conn, None, str(uuid.uuid4().int)[:15], "AutoPrint 2")
+        assert [c["shop_code"] for c in ap_admin.intake_list(conn) if c["channel_id"] == cid] == [None]
+        _, token = ap_admin.intake_add_generic(conn, None)
+        assert token.startswith("apin_")
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------------ the public shop answer carries AutoPrint's number
+@pytest.mark.parametrize("number,configured,expected", [
+    ("919876543210", True, "919876543210"),
+    ("", True, None),                                           # unset
+    ("+91 98765 43210", True, None),                            # not digits only
+    ("1234567", True, None),                                    # too short
+    ("1234567890123456", True, None),                           # too long
+    ("919876543210", False, None),                              # WhatsApp intake not configured
+])
+def test_whatsapp_number_in_the_shop_answer(settings, shop, number, configured, expected):
+    s = replace(settings, whatsapp_number=number)
+    if configured:
+        s = replace(s, whatsapp_app_secret=APP_SECRET, whatsapp_access_token=ACCESS, whatsapp_verify_token=VERIFY)
+    with TestClient(create_app(s)) as c:
+        body = c.get(f"/v1/shops/{shop.code}").json()
+    assert body["whatsapp_number"] == expected
+
+
+def test_settings_read_the_whatsapp_number():
+    env = {"AUTOPRINT_V4_DATABASE_URL": "postgresql://x/y", "AUTOPRINT_V4_SIGNING_KEY": "k" * 40,
+           "AUTOPRINT_V4_WHATSAPP_APP_SECRET": "s", "AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN": "t",
+           "AUTOPRINT_V4_WHATSAPP_VERIFY_TOKEN": "v"}
+    assert load_settings({**env, "AUTOPRINT_V4_WHATSAPP_NUMBER": " 919876543210 "}).public_whatsapp_number == "919876543210"
+    assert load_settings(env).public_whatsapp_number is None
+
+
+# ------------------------------------------------------------------ privacy on the routed number
+def test_routed_number_stores_and_logs_no_text_and_no_number(wa, routed, graph, raw_db, shop, caplog):
+    caplog.set_level(logging.DEBUG)
+    graph.files["4001"] = pdfs.blank(1)
+    send(wa, notification(routed["pnid"], pdf_message("4001", caption="secret caption words")))
+    send(wa, notification(routed["pnid"], text_message(f"private words {shop.code}")))
+    send(wa, notification(routed["pnid"], text_message("other private words")))
+    assert len(orders_of(raw_db, shop)) == 1
+    for table in ("intake_held", "intake_sender_shop", "intake_messages", "orders", "events", "documents"):
+        assert raw_db.one(f"SELECT count(*) FROM ap.{table} t WHERE t::text LIKE %s", (f"%{PHONE}%",)) == 0, table
+        assert raw_db.one(f"SELECT count(*) FROM ap.{table} t WHERE t::text LIKE '%%private words%%'") == 0, table
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    for bad in (PHONE, "Asha", "secret caption", "private words", shop.code, routed["pnid"]):
+        assert bad not in text, bad

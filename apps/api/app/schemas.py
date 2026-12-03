@@ -69,6 +69,9 @@ class ShopPublic(Strict):
     accepting_orders: bool
     agent_online: bool = Field(description="True when the shop's desktop app has checked in recently")
     color_available: bool = Field(default=True, description="False when the shop has said it does not print in colour")
+    whatsapp_number: Optional[str] = Field(
+        default=None, description="AutoPrint's WhatsApp number (digits with country code, e.g. 919876543210) that "
+                                  "routes a PDF to a shop by its code; null when WhatsApp intake is not set up")
 
 
 class Slab(Strict):
@@ -387,7 +390,8 @@ class OutcomeResponse(Strict):
 class IntakeResult(Strict):
     """Answer of the generic intake endpoint. accepted: a job now waits for the shopkeeper's approval. duplicate: this
     message id was seen before; nothing new was made. ignored: not a job (reason says why: file_not_pdf, pdf_unreadable,
-    pdf_encrypted, file_too_large, rate_limited, queue_full, no_rate_card, shop_not_accepting, ...)."""
-    result: str = Field(description="accepted | duplicate | ignored")
+    pdf_encrypted, file_too_large, rate_limited, queue_full, no_rate_card, shop_not_accepting, ...). held (a channel with
+    no shop only): no usable shop code in the note; the file is kept 1 hour for a code from the same sender_ref."""
+    result: str = Field(description="accepted | duplicate | ignored | held")
     reason: Optional[str] = None
     order_short_code: Optional[str] = None

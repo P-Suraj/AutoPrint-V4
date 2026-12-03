@@ -39,10 +39,21 @@ class Settings:
     whatsapp_app_secret: str = field(default="", repr=False)
     whatsapp_access_token: str = field(default="", repr=False)
     whatsapp_verify_token: str = field(default="", repr=False)
+    # AutoPrint's one WhatsApp number (H-25), public: digits with country code, e.g. 919876543210. Shown to customers
+    # (the shop poster's "Send on WhatsApp" link) only when it is valid and WhatsApp intake is fully configured.
+    whatsapp_number: str = ""
 
     @property
     def whatsapp_enabled(self) -> bool:
         return bool(self.whatsapp_app_secret and self.whatsapp_access_token and self.whatsapp_verify_token)
+
+    @property
+    def public_whatsapp_number(self) -> "str | None":
+        """The number customers may message, or None: unset, not 8 to 15 digits, or WhatsApp intake not configured."""
+        n = self.whatsapp_number
+        if self.whatsapp_enabled and n.isascii() and n.isdigit() and 8 <= len(n) <= 15:
+            return n
+        return None
 
     @property
     def limiter_secret(self) -> str:
@@ -99,4 +110,5 @@ def load_settings(env: dict | None = None) -> Settings:
         whatsapp_app_secret=e.get("AUTOPRINT_V4_WHATSAPP_APP_SECRET", "").strip(),
         whatsapp_access_token=e.get("AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN", "").strip(),
         whatsapp_verify_token=e.get("AUTOPRINT_V4_WHATSAPP_VERIFY_TOKEN", "").strip(),
+        whatsapp_number=e.get("AUTOPRINT_V4_WHATSAPP_NUMBER", "").strip(),
     ).validate()
