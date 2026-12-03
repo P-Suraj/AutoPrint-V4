@@ -522,3 +522,9 @@ Why: the old Vercel account was paused on 2 Nov for Fluid Active CPU (4 h a mont
 - Installer `dist\AutoPrintSetup-4.0.8.exe`, SHA-256 `d963095c99b6b082e88d434c3a9c88bd632a3a1a988a4ae8edf56c490b54b15a`, 59.0 MB; also copied to `dist\AutoPrintSetup.exe`. Not installed anywhere yet.
 
 **Not verified:** the app's own websocket against the live Supabase; that wakes arrive with the publishable key; real CPU use on the new account (Vercel Usage page, founder only); a real print through the new site.
+
+## 3 December 2026: new Vercel account move reversed (decision H-23)
+
+- **Changed** on `wip/2026-11-16-new-host-low-cpu`: `auto-print-v4.vercel.app` replaced by `autoprint-v4.vercel.app` in `apps/api/app/settings.py`, `apps/api/tests/test_shop_email.py`, `.github/workflows/maintenance.yml`, `e2e/run_live_e2e.py`, `scripts/ap_admin.py`, `ap_remote.py`, `ap_report.py`, `demo_1_create_test_shop.sql`; `scripts/set_vercel_env.py` restored from `main` (old project id); Windows app `ApiHost.Current` is the old address and `ApiHost.Retired` is now the second-account address, so a PC that saved it moves back. Low-CPU work kept. On `wip/2026-10-07-payments`, `scripts/set_vercel_env.py` reverted the same way.
+- **Checked:** `dotnet test apps/desktop/tests/AutoPrint.Core.Tests --filter FullyQualifiedName~WakeChannelTests`: 8 passed (includes the address tests). `curl`: old `/health` 200; `/health/ready` 503 `database: failed` on both addresses (Supabase unreachable, not a Vercel problem).
+- **Not verified:** `apps/api/tests/test_shop_email.py` was not run (it needs the local PostgreSQL on port 55432, which was not running); the change is the expected URL string only. `dist\AutoPrintSetup-4.0.8.exe` is stale (built with the second address) and not rebuilt. Nothing pushed or deployed; the Vercel CLI link (`.vercel/project.json`) still points at the new project until the founder relinks.

@@ -56,11 +56,11 @@ public sealed class Settings
         return new();
     }
 
-    /// <summary>A copy saved before the server moved (16 Nov 2026) points at the retired address: use the new one.</summary>
+    /// <summary>A copy saved with the second-account address (16 Nov to 3 Dec 2026) is moved back to the original.</summary>
     private static Settings WithCurrentHost(Settings s)
     {
         var url = AutoPrint.Core.ApiHost.Migrate(s.ApiBaseUrl);
-        if (url != s.ApiBaseUrl) { App.Log("server address moved to the new one"); s.ApiBaseUrl = url; s.Save(); }
+        if (url != s.ApiBaseUrl) { App.Log("server address moved back to the original"); s.ApiBaseUrl = url; s.Save(); }
         return s;
     }
 

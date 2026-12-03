@@ -12,11 +12,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# Since 16 Nov 2026 the V4 site runs on a new Vercel account (team "Belivers"); the old project
-# (prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh, autoprint-v4.vercel.app) is on a paused account.
-V4_PROJECT_ID = "prj_9H27Ty7bmziPzkOWMHdaWvA093Lc"
-SITE = "https://auto-print-v4.vercel.app"
-OLD_SITE = "https://autoprint-v4.vercel.app"   # still allowed, in case that name is moved to the new project
+V4_PROJECT_ID = "prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh"
+SITE = "https://autoprint-v4.vercel.app"
 
 
 def dotenv() -> dict:
@@ -72,12 +69,9 @@ def main() -> int:
         "AUTOPRINT_V4_STORAGE_BACKEND": "supabase",
         "AUTOPRINT_V4_STORAGE_BUCKET": "print-documents",
         "AUTOPRINT_V4_ENVIRONMENT": "production",
-        "AUTOPRINT_V4_ALLOWED_ORIGINS": SITE + "," + OLD_SITE,
-        "AUTOPRINT_V4_WEB_BASE_URL": SITE,
+        "AUTOPRINT_V4_ALLOWED_ORIGINS": SITE,
         "AUTOPRINT_V4_BACKGROUND_MAINTENANCE": "false",
     }
-    if env.get("AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"):   # public by design; needed only for email sign-in
-        values["AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"] = env["AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"]
     # The maintenance token must also exist locally (git-ignored .env) so scripts can call the protected
     # endpoints. Generate it once, save it, and reuse it unless a new one is requested.
     token = env.get("AUTOPRINT_V4_MAINTENANCE_TOKEN")

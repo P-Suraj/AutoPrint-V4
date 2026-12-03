@@ -60,19 +60,19 @@ public class WakeChannelTests
 
     [Theory]
     [InlineData("https://autoprint-v4.vercel.app", ApiHost.Current)]
-    [InlineData("https://AUTOPRINT-V4.vercel.app/", ApiHost.Current)]
+    [InlineData("https://AUTO-PRINT-V4.vercel.app/", ApiHost.Current)]
     [InlineData("https://auto-print-v4.vercel.app", ApiHost.Current)]
     [InlineData("http://127.0.0.1:8000", "http://127.0.0.1:8000")]
-    public void A_saved_old_address_moves_to_the_new_one(string saved, string used) => Assert.Equal(used, ApiHost.Migrate(saved));
+    public void A_saved_second_account_address_moves_back_to_the_original(string saved, string used) => Assert.Equal(used, ApiHost.Migrate(saved));
 
     [Fact]
-    public void A_connection_saved_with_the_old_address_still_loads_with_the_new_one()
+    public void A_connection_saved_with_the_second_address_loads_with_the_original()
     {
         var dir = Path.Combine(Path.GetTempPath(), "ap-cred-" + Guid.NewGuid().ToString("N"));
         try
         {
             var store = new DpapiCredentialStore(Path.Combine(dir, "device.bin"));
-            store.Save(new DeviceCredentials(Guid.NewGuid(), "secret", "TST001", "Test", "https://autoprint-v4.vercel.app"));
+            store.Save(new DeviceCredentials(Guid.NewGuid(), "secret", "TST001", "Test", "https://auto-print-v4.vercel.app"));
             Assert.Equal(ApiHost.Current, store.Load()!.ApiBaseUrl);
         }
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }

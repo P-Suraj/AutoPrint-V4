@@ -135,7 +135,23 @@ Built: the shopkeeper sets name, prices and colour on or off on the dashboard (m
 
 **Update, 7 October night (4):** migration **0021** (files deleted when their job is done, decision H-9) is written and tested on branch `wip/2026-10-07-delete-when-done`, not deployed. To put it live: say "deploy" (merge and push), then `PY scripts\ap_remote.py migrate`, then `status`. After that, send a test print and look at the `print-documents` bucket a minute or two later: the file should be gone. Also still to do: add the GitHub secret `AUTOPRINT_MAINTENANCE_TOKEN` so files are cleaned up even when no shop computer is on.
 
-## NEW HOST AND LOW-CPU SHOP APP, 16 November 2026: read this first
+## 3 December 2026: the move to the new Vercel account is REVERSED (decision H-23): read this first
+
+The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `https://autoprint-v4.vercel.app`) is back online and is the only one to use. Everything below in the 16 November section that says `auto-print-v4.vercel.app` or team `belivers1` is out of date; the low-CPU work in it still applies.
+
+- Done by the model on branch `wip/2026-11-16-new-host-low-cpu`: every address in code, scripts, tests and the maintenance workflow points back at `autoprint-v4.vercel.app`; `scripts/set_vercel_env.py` is back to the old project id (identical to `main`); the Windows app now moves a saved `auto-print-v4` address back to the original (`ApiHost.Retired`). The low-CPU changes (wake signals, 5-minute check-ins, migration 0022) are kept.
+- Same on `wip/2026-10-07-payments`: `scripts/set_vercel_env.py` reverted to the old project.
+- `main` and the live site were never changed by the move, so the old site already runs the right code.
+- **Checked 3 Dec by `curl`:** `https://autoprint-v4.vercel.app/health` 200, but `/health/ready` 503 `database: failed`, and the same on the new address: the V4 **Supabase project is unreachable again** (most likely paused for inactivity, as on 16 Nov). Not caused by Vercel.
+
+### Founder's steps, in order
+1. Restore the V4 Supabase project (Supabase dashboard > the project > Restore). Then `/health/ready` should say `database: ok`.
+2. Point the Vercel CLI on this PC at the old account and project: `vercel logout`, `vercel login` (as zodiacsuraj), then in `F:\Projects\AutoPrint-V4` run `vercel link` and pick the `autoprint-v4` project. Right now `.vercel\project.json` still links the new project `auto-print-v4`.
+3. In the new account (team `belivers1`), delete project `auto-print-v4` (Settings > Advanced > Delete), or at least disconnect its Git repository, so a push to `main` does not deploy twice. Check in GitHub > Settings > Integrations/Applications that only the zodiacsuraj Vercel app is connected, if you want the new account fully gone.
+4. If the old project's environment variables were changed on the old account in the meantime, run `apps\api\.venv\Scripts\python.exe scripts\set_vercel_env.py --keep-maintenance-token` after step 2 (it targets the old project again).
+5. Then resume the 16 November steps below (merge and push the low-CPU branch, migrate 0022, publishable key), reading "the site" as `autoprint-v4.vercel.app`. **`dist\AutoPrintSetup-4.0.8.exe` was built with the new address: rebuild it before installing or releasing** (the source is fixed).
+
+## NEW HOST AND LOW-CPU SHOP APP, 16 November 2026 (host move reversed on 3 Dec, see above)
 
 - The live site is **`https://auto-print-v4.vercel.app`** on a new Vercel account (team `belivers1`, project `auto-print-v4`); the old account (`autoprint-v4.vercel.app`) is paused. The Vercel CLI on this PC is logged in to the new account; if `vercel whoami` says "Not authorized", look for a stale `currentTeam` in `%APPDATA%\xdg.data\com.vercel.cli\config.json`.
 - Branch `wip/2026-11-16-new-host-low-cpu` (from `main`): wake signals through Supabase Realtime, shop app 4.0.8 checking in every 5 minutes, migration 0022, new address everywhere. Evidence: `docs/IMPLEMENTATION_STATUS.md`, section "16 November 2026". Decisions H-22, G-44.

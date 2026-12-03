@@ -23,7 +23,7 @@ Use a test shop (`TST001`). Nothing here touches V3. Allow about 15 minutes.
 4. The customer page should move to "printing" and then "Sent to printer".
 
 ## What is new in 4.0.8 (16 November)
-- **The server moved** to `https://auto-print-v4.vercel.app` (the old Vercel account is paused). A computer paired before keeps its connection: the app moves its saved address to the new one by itself, no new pairing.
+- **Server address:** stays `https://autoprint-v4.vercel.app` (the move to `auto-print-v4.vercel.app` was reversed on 3 Dec 2026, decision H-23). A computer that saved the second address is moved back by itself, no new pairing.
 - **The app no longer asks the server every 10 seconds.** It listens for a signal (Supabase Realtime) that the server sends when an order is submitted, and then fetches the list at once. Otherwise it checks in every 5 minutes, or every minute when it cannot listen. Approving still feels instant (the app asks at once after you press a button). The website now says a computer is "online" for 7 minutes after its last check-in, so a PC that is switched off shows as open for up to 7 minutes; its orders wait, they are not lost.
 - What to try: with the app open and idle, send a PDF from a phone at `/s/TST001`. It should appear within a few seconds. If it takes about a minute, the signal is not arriving (look for "wake channel" in the log, `%LOCALAPPDATA%\AutoPrintV4\app.log`).
 

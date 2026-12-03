@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "apps" / "api" / "tests"))
 import pdfs  # noqa: E402
 
-BASE = os.environ.get("AP_E2E_BASE", "https://auto-print-v4.vercel.app")
+BASE = os.environ.get("AP_E2E_BASE", "https://autoprint-v4.vercel.app")
 SHOP = "TST001"
 PRINTER = "AutoPrint-Spike-PDF"
 SUMATRA = str(ROOT / "spikes" / "_out" / "sumatra_portable" / "SumatraPDF-3.6.1-64.exe")

@@ -18,7 +18,7 @@ jobs:
           TOKEN: ${{ secrets.AUTOPRINT_MAINTENANCE_TOKEN }}
         run: |
           if [ -z "$TOKEN" ]; then echo "AUTOPRINT_MAINTENANCE_TOKEN secret is not set"; exit 1; fi
-          code=$(curl -sS -o out.json -w "%{http_code}" -X POST -H "X-Maintenance-Token: $TOKEN" --max-time 60 https://auto-print-v4.vercel.app/v1/internal/maintenance)
+          code=$(curl -sS -o out.json -w "%{http_code}" -X POST -H "X-Maintenance-Token: $TOKEN" --max-time 60 https://autoprint-v4.vercel.app/v1/internal/maintenance)
           echo "HTTP $code"; cat out.json; echo
           test "$code" = "200"
           # A file that could not be deleted is counted in documents_failed. The call itself still answers 200 (the
