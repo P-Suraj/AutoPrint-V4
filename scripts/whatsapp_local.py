@@ -236,6 +236,21 @@ def main() -> int:
         print("Fill these in F:\\Projects\\AutoPrint-V4\\.env first:\n  " + "\n  ".join(missing))
         return 2
     exe = find_cloudflared()
+    # The temporary test token lasts about a day; an expired one makes every reply fail with code 190.
+    try:
+        r = httpx.get(f"https://graph.facebook.com/v25.0/{env_file['AUTOPRINT_V4_WHATSAPP_PHONE_NUMBER_ID']}",
+                      params={"fields": "id"}, headers={"Authorization": "Bearer " + env_file["AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN"]},
+                      timeout=15)
+        if r.status_code != 200:
+            err = (r.json() or {}).get("error") or {}
+            print(f"META REFUSES THE ACCESS TOKEN: code {err.get('code')}/{err.get('error_subcode', '-')}: "
+                  f"{re.sub(r'[0-9]{6,}', '<n>', str(err.get('message', '')))[:160]}")
+            print("Make a new token in Meta (WhatsApp > API Setup > Generate token, or a permanent system user token), then run:")
+            print(r"  powershell -ExecutionPolicy Bypass -File scripts\setup_whatsapp_env.ps1 -TokenOnly")
+            return 5
+        print("Access token OK (Meta accepted it).", flush=True)
+    except (httpx.HTTPError, ValueError) as exc:
+        print(f"Could not check the access token ({type(exc).__name__}); continuing.", flush=True)
     s = socket.socket()
     if s.connect_ex(("127.0.0.1", PORT)) == 0:
         raise SystemExit(f"port {PORT} is already in use")
@@ -252,7 +267,11 @@ def main() -> int:
                AUTOPRINT_V4_SIGNING_KEY=secrets.token_hex(24), AUTOPRINT_V4_PUBLIC_BASE_URL=BASE,
                AUTOPRINT_V4_BACKGROUND_MAINTENANCE="true",
                **{k: env_file[k] for k in NEEDED if k != "AUTOPRINT_V4_WHATSAPP_PHONE_NUMBER_ID"})
-    api = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.asgi:app", "--port", str(PORT), "--log-level", "info"],
+    # The app's own loggers (autoprint.*) have no handler under plain uvicorn, so their INFO lines (webhook summary,
+    # reply results) would be lost: configure the root logger first, then run uvicorn.
+    boot = ("import logging, uvicorn; logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(message)s'); "
+            f"uvicorn.run('app.asgi:app', host='127.0.0.1', port={PORT}, log_level='info')")
+    api = subprocess.Popen([sys.executable, "-c", boot],
                            cwd=ROOT / "apps" / "api", env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, encoding="utf-8", errors="replace")
     threading.Thread(target=watch_api, args=(api,), daemon=True).start()

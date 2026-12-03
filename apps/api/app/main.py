@@ -734,6 +734,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
 
         def handle() -> bool:
             transient = False
+            log.info("whatsapp webhook: %s", ik.webhook_summary(payload, intake.channel_for_phone_number))
             try:
                 ik.expire_due(db, storage)                # unconfirmed drafts and held files past their time (H-26)
             except Exception as exc:                      # the messages still come first

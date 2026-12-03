@@ -2,6 +2,7 @@
 # Secrets are typed here, hidden, and written only to the git-ignored .env. Nothing secret is printed.
 # Running it again makes a NEW verify token: paste the new one into Meta's webhook form too.
 # Usage (PowerShell, from F:\Projects\AutoPrint-V4):  powershell -ExecutionPolicy Bypass -File scripts\setup_whatsapp_env.ps1
+param([switch]$TokenOnly)   # -TokenOnly: replace only the access token (keeps the verify token Meta already checked)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $envPath = Join-Path $root ".env"
@@ -19,6 +20,18 @@ function Read-Secret($prompt) {
     $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
     try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b).Trim() }
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+}
+
+if ($TokenOnly) {
+    $token = Read-Secret "Paste the NEW access token (WhatsApp > API Setup > Generate token, or your system user token)"
+    if (-not $token.StartsWith("EAA")) { throw "That does not look like a Meta access token (it starts with EAA)." }
+    $lines = [IO.File]::ReadAllLines($envPath)
+    $hit = $false
+    $out = foreach ($line in $lines) { if ($line -like "AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN=*") { $hit = $true; "AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN=$token" } else { $line } }
+    if (-not $hit) { $out = @($out) + "AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN=$token" }
+    [IO.File]::WriteAllLines($envPath, $out, (New-Object Text.UTF8Encoding($false)))
+    Write-Host "Done. Only the access token was replaced. Restart scripts\whatsapp_local.py; the Callback URL in Meta must be updated as usual."
+    exit 0
 }
 
 # 2. Collect values

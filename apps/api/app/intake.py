@@ -288,6 +288,28 @@ class WhatsAppMessage:
     button_id: Optional[str] = None                          # a reply button's id ("ap:c:<draft id>")
 
 
+def webhook_summary(payload, channel_for) -> str:
+    """One safe line about a webhook: its fields, message types, status updates and whether the receiving number has
+    a channel. No numbers, names or text (the receiving id is shown only by its last 3 digits)."""
+    parts = []
+    try:
+        for entry in (payload or {}).get("entry") or []:
+            for change in entry.get("changes") or []:
+                value = change.get("value") or {}
+                pnid = str((value.get("metadata") or {}).get("phone_number_id") or "")
+                types = [str(m.get("type")) for m in value.get("messages") or [] if isinstance(m, dict)]
+                statuses = [str(x.get("status")) for x in value.get("statuses") or [] if isinstance(x, dict)]
+                errors = [str(e.get("code")) for e in value.get("errors") or [] if isinstance(e, dict)]
+                for x in value.get("statuses") or []:
+                    errors += [str(e.get("code")) for e in (x.get("errors") or []) if isinstance(e, dict)]
+                known = ("channel" if channel_for(pnid) else "NO CHANNEL") if pnid else "no number"
+                parts.append(f"field={change.get('field')} to=..{pnid[-3:]} ({known}) messages={types or 0} "
+                             f"statuses={statuses or 0}" + (f" errors={errors}" if errors else ""))
+    except Exception as exc:                          # a summary must never break the webhook
+        return f"unreadable ({type(exc).__name__})"
+    return "; ".join(parts) or "no entries"
+
+
 def whatsapp_messages(payload: dict) -> list[WhatsAppMessage]:
     """The messages in a WhatsApp Cloud API notification. Status updates (sent, delivered, read) are left out."""
     out: list[WhatsAppMessage] = []
@@ -348,6 +370,20 @@ class Reply:
     context: Optional[str] = None
 
 
+def meta_error(r) -> tuple[str, str]:
+    """Meta's error code and message from a failed Graph call, safe to log: digit runs of 6 or more (phone numbers,
+    ids) are masked and the text is cut. Example: code=131030 "Recipient phone number not in allowed list"."""
+    try:
+        err = (r.json() or {}).get("error") or {}
+    except ValueError:
+        return "-", "(no JSON)"
+    detail = (err.get("error_data") or {}).get("details") if isinstance(err.get("error_data"), dict) else None
+    text = " | ".join(str(x) for x in (err.get("message"), detail) if x)
+    text = re.sub(r"\d{6,}", "<n>", text)[:200]
+    code = str(err.get("code", "-")) + (f"/{err['error_subcode']}" if err.get("error_subcode") else "")
+    return code, f'"{text}"'
+
+
 class WhatsAppSender:
     """Sends replies with the Cloud API (POST /{phone_number_id}/messages), with the same access token as the media
     download. `transport` lets tests answer without the network. Logs reason codes only: never the number, the text
@@ -381,8 +417,10 @@ class WhatsAppSender:
             log.warning("whatsapp reply not sent: %s", type(exc).__name__)
             return False
         if r.status_code >= 300:
-            log.warning("whatsapp reply not sent: HTTP %s", r.status_code)
+            code, msg = meta_error(r)
+            log.warning("whatsapp reply not sent: HTTP %s code=%s %s", r.status_code, code, msg)
             return False
+        log.info("whatsapp reply sent: %s", "buttons" if reply.draft_id else "text")
         return True
 
     def send_all(self, phone_number_id: str, to: str, replies: list[Reply], timestamp: Optional[str]) -> int:
