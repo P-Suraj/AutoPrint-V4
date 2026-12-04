@@ -696,3 +696,7 @@ Nothing measured; rankings come from reading the code. Being applied now (low ri
 
 ### 4 Dec 2026: UPI pay link DEPLOYED (founder: "Deploy")
 - `main` b43505d (merge, 23 files). `npx vercel ls autoprint-v4`: new production deployment Ready; `GET /v1/pay/not-an-id` -> `{"error":{"code":"order_not_found",...}}` (new code); `ap_remote.py migrate` -> "Applied now: 1 0024_shop_upi_link"; `status`: "Nothing pending", "replies can be sent"; `/pay/<uuid>` 200; live `privacy.html` contains "Paying by UPI". Every shop is OFF (default). **Not verified:** anything on a phone; a real UPI app; the founder's TST001 test is next.
+
+### 4 Dec 2026: UPI pay link tested live by the founder
+
+- Founder reported "upi worked" after testing with TST001 (taken on the founder's word). Not reported: phone, UPI app, whether a personal or merchant UPI ID was used, or whether the copy/QR fallback was tried. Those stay **not verified**.
