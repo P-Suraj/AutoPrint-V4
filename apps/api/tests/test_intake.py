@@ -1090,7 +1090,7 @@ def test_confirm_makes_one_job_and_a_repeat_says_already_sent(wa, routed, graph,
     [(status, source, label, note)] = orders_of(raw_db, shop)
     code = raw_db.one("SELECT short_code FROM ap.orders WHERE shop_id = %s", (shop.id,))
     assert (status, source, label) == ("submitted", "whatsapp", "Asha Rao ··3210")
-    assert said(graph)[-1] == f"Sent to *Test Shop*. Your code is *{code}*: show it at the counter. Pay at the counter."
+    assert said(graph)[-1] == f"Sent to *Test Shop*. Your code is *{code}*: show it and pay at the counter."
     assert drafts_in(raw_db, routed["id"])[0][1] == "confirmed"
     jobs = Agent(wa, shop, raw_db).poll().json()["jobs"]
     assert len(jobs) == 1 and jobs[0]["status"] == "awaiting_approval" and jobs[0]["order_short_code"] == code

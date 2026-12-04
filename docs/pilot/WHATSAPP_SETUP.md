@@ -52,7 +52,7 @@ The token on the API Setup page expires within a day. AutoPrint needs one that d
    - Name: `autoprint-whatsapp`. Role: **Employee** (least access; it gets only what you assign in the next step).
 3. Select the new system user and click **Assign assets**:
    - **Apps**: select your **AutoPrint** app (id 2496722897403018), turn on **Manage app** (Full control).
-   - **WhatsApp accounts**: select your WhatsApp Business Account, turn on **Manage WhatsApp Business accounts** (Full control).
+   - **WhatsApp accounts**: select **the account that owns your phone number**, turn on **Manage WhatsApp Business accounts** (Full control). A portfolio can hold several accounts with similar names: on 4 Dec 2026 the test portfolio had "Test WhatsApp Account" (1117312587941074) and "Test Messaging Account" (2200677324218217), and only the second owned the test number. To find the right one, open WhatsApp Manager (or Business Settings > Accounts > **Messaging accounts**), open each account's **Phone numbers** and look for your number; its Phone number ID must be the one in `.env` (`AUTOPRINT_V4_WHATSAPP_PHONE_NUMBER_ID`).
    - Click **Assign assets**.
 4. Still on the system user, click **Generate token**:
    - Choose the app **AutoPrint**.
@@ -60,7 +60,7 @@ The token on the API Setup page expires within a day. AutoPrint needs one that d
    - Tick **only** **whatsapp_business_messaging** and **whatsapp_business_management** (founder's choice, 4 Dec 2026: least access). AutoPrint needs nothing else: it reads media, sends replies and checks the token. If Meta refuses something later with a permission error, `ap_remote.py status` shows Meta's code; only then consider adding `business_management`.
    - Click **Generate**. Meta shows it only once. Do not paste it into chat, email or WhatsApp. Put it into `.env` with:
      `powershell -ExecutionPolicy Bypass -File scripts\setup_whatsapp_env.ps1 -TokenOnly` (it asks for the token, hidden, and changes nothing else).
-   - Check it: `apps\api\.venv\Scripts\python.exe scripts\whatsapp_local.py` says "Access token OK"; on the live site, `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py status` says "WhatsApp: access token OK, replies can be sent" (or Meta's error code, never the token). "CANNOT SEND replies" with code 10 means the system user was not given the WhatsApp account: assign it (Full control) **before** generating the token, then generate a new one.
+   - Check it: `apps\api\.venv\Scripts\python.exe scripts\whatsapp_local.py` says "Access token OK"; on the live site, `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py status` says "WhatsApp: access token OK, replies can be sent" (or Meta's error code, never the token). "CANNOT SEND replies" with code 10 ("Viewer cannot access the provided Paid Message Account <id>") means the system user does not have the account that owns the number; Meta's message names that account's id. Assign that account (Full control). On 4 Dec 2026 the existing token started working within minutes of the assignment, with no new token; generate a new one only if `status` still says CANNOT SEND. **Do not test from a phone until `status` says "replies can be sent"** (and, right after a redeploy, until `npx vercel ls autoprint-v4` shows the new deployment Ready: the old one keeps answering for about a minute).
 5. **App secret:** go back to https://developers.facebook.com > your app > **App settings > Basic**. Next to **App secret** click **Show** (it asks for your Facebook password). Copy it into the `.env` file in step 5. Meta uses it to sign every message it sends to AutoPrint, so AutoPrint can tell a real Meta message from a fake one.
 
 ## 4. Choose a verify token
@@ -159,7 +159,7 @@ Meta keeps re-sending a message for up to 7 days if AutoPrint does not answer, a
 ## 10. Costs
 
 - **Receiving messages is free.** Meta's pricing page: "Meta does not charge for messages from users to businesses."
-- Meta charges only for messages the business **sends** and that are delivered. Since 1 October 2026 even replies inside the 24-hour customer window ("service messages") are charged after a free 1,000 per number per month. AutoPrint sends none, so **expected WhatsApp cost is zero**. No payment method is needed for receiving (**unconfirmed**: Meta's pages did not state this directly; if Meta asks for a card, you can add one and it should not be charged while nothing is sent).
+- Meta charges only for messages the business **sends** and that are delivered. Since 1 October 2026 even replies inside the 24-hour customer window ("service messages") are charged after a free 1,000 per number per month. **Since H-26 AutoPrint replies** (one order is about 4 to 5 replies: shop, summary, sometimes a new summary after Change, pickup code), so the free 1,000 covers roughly 200 to 250 WhatsApp orders a month (estimate, not measured). Above that Meta needs a payment method in WhatsApp Manager; without one, replies beyond the free amount are expected to fail (**unconfirmed**). Watch Meta's billing page in the first busy month.
 - India rates (INR) are on Meta's pricing page as rate cards, including new rates from 1 January 2027. Read 3 December 2026; we did not copy per-message figures because we send nothing. Meta also asks Indian accounts to move billing to INR by 31 December 2026; this matters only if a payment method is added.
 - Meta's servers, the Cloud API and the webhook are free to use. AutoPrint's side runs on the existing free Vercel and Supabase plans.
 
@@ -176,6 +176,32 @@ Meta keeps re-sending a message for up to 7 days if AutoPrint does not answer, a
 - They then come to the counter. The shopkeeper finds the job, prints it after approving, and takes payment at the counter. If the shop rejects a job, the customer is not told on WhatsApp; the shopkeeper tells them in person.
 
 ---
+
+## 12. Moving from the test number to your own SIM number
+
+Done once, in this order. Nothing in the code changes. (Written 4 Dec 2026 from this repository and Meta's documentation as read on 3 Dec; items marked **unconfirmed** were not checked against a Meta page.)
+
+**Prepare**
+1. A SIM you own that is **not on WhatsApp** (not the app, not WhatsApp Business). If it ever was, delete that WhatsApp account first (WhatsApp > Settings > Account > Delete account); a number on the phone app cannot be registered.
+2. The SIM in a phone that can receive one SMS or call (for the code).
+3. Display name: **AutoPrint** (customers see it). Meta reviews it; it must match the business (the website and privacy page name AutoPrint). Review usually takes from minutes to a few days (**unconfirmed**). Category: something like "Professional services" or "Other".
+4. Business verification: **not needed to start**. Without it Meta caps business-started messages and numbers; AutoPrint only answers customers, so the cap does not stop replies (**unconfirmed** for the exact limits). Do it later if Meta asks.
+5. A payment method in WhatsApp Manager before about 200 orders a month (see section 10).
+
+**In Meta** (Business Settings / WhatsApp Manager, same portfolio as the AutoPrint app)
+6. Decide which WhatsApp account will own the number (the account you will keep; not the "Test Messaging Account" Meta made for the test number). Add the phone number there: WhatsApp Manager > Phone numbers > **Add phone number**, enter display name and category, receive the code, enter it.
+7. If Meta asks for a two-step PIN, set one and keep it (Claude may need it once to call `POST /<phone number id>/register`; **unconfirmed** whether the new-number flow registers it by itself; `status` in step 13 shows it).
+8. Note the new **Phone number ID** (WhatsApp > API Setup, or the number's settings).
+9. System users > **autoprint-bot** > Assign assets > WhatsApp accounts: the account that owns the new number, **Full control** (section 3: it must be the owning account). No new token is needed.
+10. App mode **Live** (section 6, step 4). The Callback URL and verify token stay the same: the webhook belongs to the app, not the number. Ask Claude to subscribe the app to the new account if it is a different account (`POST /<account id>/subscribed_apps`).
+
+**In AutoPrint** (Claude can do 11 to 14 once you give it the Phone number ID and number; no secrets change)
+11. `.env`: set `AUTOPRINT_V4_WHATSAPP_NUMBER` to the new number (digits with country code, e.g. 91XXXXXXXXXX) and `AUTOPRINT_V4_WHATSAPP_PHONE_NUMBER_ID` to the new ID. Edit these two lines by hand; do **not** rerun `setup_whatsapp_env.ps1` without `-TokenOnly` (it makes a new verify token, which would break the Meta webhook).
+12. Vercel: `apps\api\.venv\Scripts\python.exe scripts\set_vercel_env.py --keep-maintenance-token`, then redeploy and wait for `npx vercel ls autoprint-v4` to show it Ready. (The number is what the posters' WhatsApp QR and the "Or send it on WhatsApp" link open.)
+13. Intake channel: `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py intake-add-whatsapp --phone-number-id <NEW ID> --label "AutoPrint"`; test from your phone; then `ap_remote.py intake-disable --channel a5d2102d-8f6f-410d-9902-22657673dd63` (the test number's channel). `ap_remote.py status` checks the oldest **enabled** channel, so after the disable it checks the new number and must say "replies can be sent".
+14. Reprint the shop posters (`/poster/<CODE>`): the WhatsApp QR now opens the new number. Set the business profile text (section 8) on the new number.
+
+**Rollback:** re-enable is not built; add the test number again with step 13's command and its ID 1482058641646323.
 
 ## Sources (official Meta documentation, read 3 December 2026)
 
