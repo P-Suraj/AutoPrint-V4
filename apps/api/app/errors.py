@@ -58,6 +58,9 @@ CATALOG: dict[str, ApiError] = {e.code: e for e in [
     ApiError("invalid_evidence", 422, "The evidence is malformed or too large."),
     ApiError("invalid_resolution", 422, "Unknown resolution."),
     ApiError("invalid_lease", 422, "Lease must be between 30 and 900 seconds."),
+    # founder-facing (intake channels)
+    ApiError("channel_exists", 409, "That WhatsApp number already has a channel."),
+    ApiError("channel_not_found", 404, "No enabled intake channel with that id."),
     # protocol / platform
     ApiError("invalid_request", 422, "The request is not valid."),
     ApiError("contract_mismatch", 426, "This app is out of date. Please update AutoPrint."),
@@ -100,6 +103,10 @@ SQL_RESULT_MAP: dict[str, str] = {
     "invalid_evidence": "invalid_evidence",
     "invalid_resolution": "invalid_resolution",
     "invalid_lease": "invalid_lease",
+    "channel_exists": "channel_exists",
+    "held_full": "rate_limited",                       # ap.intake_hold_begin: app/intake.py records it as ignored
+    "drafts_full": "rate_limited",                     # ap.intake_draft_begin: app/intake.py records it as ignored
+    "channel_not_found": "channel_not_found",
     # The API computes the total itself, so a mismatch means a bug, never a user error.
     "total_mismatch": "internal_error",
 }

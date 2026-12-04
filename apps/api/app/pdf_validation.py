@@ -11,14 +11,29 @@ caller gets an answer after the timeout; a pathological file is a known limitati
 from __future__ import annotations
 
 import io
+import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from pypdf import PdfReader
+if TYPE_CHECKING:
+    from pypdf import PdfReader
 
 MAX_PAGES = 2000
 TIMEOUT_SECONDS = 15.0
-_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pdf-validate")
+# pypdf and the worker pool are loaded on the first validation, not at import: most requests (and every cold start
+# that serves no upload) never need them.
+_pool: ThreadPoolExecutor | None = None
+_pool_lock = threading.Lock()
+
+
+def _get_pool() -> ThreadPoolExecutor:
+    global _pool
+    if _pool is None:
+        with _pool_lock:
+            if _pool is None:
+                _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pdf-validate")
+    return _pool
 
 
 class PdfRejected(Exception):
@@ -60,6 +75,7 @@ def _inspect(data: bytes) -> PdfInfo:
     # contains a PDF, which is exactly what V3's upload bug produced.
     if not _starts_like_pdf(data):
         raise PdfRejected("file_not_pdf")
+    from pypdf import PdfReader            # here, not at import: see _pool above
     try:
         reader = PdfReader(io.BytesIO(data), strict=False)
         if reader.is_encrypted:
@@ -81,7 +97,7 @@ def _inspect(data: bytes) -> PdfInfo:
 
 
 def validate_pdf(data: bytes) -> PdfInfo:
-    future = _pool.submit(_inspect, data)
+    future = _get_pool().submit(_inspect, data)
     try:
         return future.result(timeout=TIMEOUT_SECONDS)
     except FutureTimeout:

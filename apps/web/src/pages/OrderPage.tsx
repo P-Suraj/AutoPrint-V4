@@ -78,7 +78,7 @@ export default function OrderPage() {
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState<ApiError | null>(null);          // the order cannot be shown (any more)
   const [cancelError, setCancelError] = useState<string | null>(null);
-  const [stale, setStale] = useState(false);
+  const [failedPolls, setFailedPolls] = useState(0);              // in a row; drives what the page says, not the timing
   const [cancelling, setCancelling] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const failures = useRef(0);
@@ -96,7 +96,7 @@ export default function OrderPage() {
     try {
       const o = await api.getOrder(orderId, secret);
       if (mine !== run.current) return;
-      failures.current = 0; setStale(false); setError(null);
+      failures.current = 0; setFailedPolls(0); setError(null);
       setOrder((prev) => (same(prev, o) ? prev : o));
       finished.current = FINAL.has(o.status);
       if (!finished.current) {
@@ -112,7 +112,7 @@ export default function OrderPage() {
         finished.current = true; setOrder(null); setError(err);
         if (err.code === "order_not_found") forgetOrder(orderId);  // the server no longer has it, so there is nothing to go back to
       } else {                                                     // keep the last good view, say it is delayed, retry more slowly
-        failures.current += 1; setStale(true);
+        failures.current += 1; setFailedPolls(failures.current);
         next(Math.min(RETRY_MAX_MS, POLL_MS * 2 ** failures.current));
       }
     }
@@ -152,9 +152,9 @@ export default function OrderPage() {
   if (error) return <main><TopBar /><div className="card center"><h1>Order not available</h1><p role="alert" className="error">{error.message}</p><Link className="button" to="/">Start a new order</Link></div></main>;
   if (!order) {
     return (
-      <main aria-busy={!stale}>
+      <main aria-busy={failedPolls === 0}>
         <TopBar />
-        {stale ? <p className="note" role="alert">Could not reach AutoPrint. Check your connection; this page keeps trying by itself.</p> : <p className="sr-only">Loading…</p>}
+        {failedPolls > 0 ? <p className="note" role="alert">Could not reach AutoPrint. Check your connection; this page keeps trying by itself.</p> : <p className="sr-only">Loading…</p>}
         <div className="skeleton ticket-shape" /><div className="skeleton job-shape" />
       </main>
     );
@@ -173,7 +173,8 @@ export default function OrderPage() {
         <h1>Order <span className="code">{order.short_code}</span></h1>
         {!calledOff && <p className="ticket-hint">Say this code at the counter</p>}
       </header>
-      {stale && <p className="note" role="status">Updates are delayed. Check your connection; this page keeps trying by itself.</p>}
+      {/* one missed answer is a blip; two in a row is worth saying (the last good view stays either way) */}
+      {failedPolls >= 2 && <p className="note" role="status">Updates are delayed. Check your connection; this page keeps trying by itself.</p>}
       {order.jobs.length === 0 && <p className="note">This order has not been sent to the shop yet.</p>}
       <ul className="jobs">
         {order.jobs.map((j) => <Job key={j.job_id} status={j.status} message={j.customer_message} name={j.document_name} />)}

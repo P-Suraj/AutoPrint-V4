@@ -30,11 +30,18 @@ public static class Pairing
     public static Task<PairPollResponse> PollOnceAsync(HttpClient http, PairingSession s, CancellationToken ct) =>
         PostAsync<PairPollRequest, PairPollResponse>(http, s.ApiBaseUrl, "/v1/agent/pair/poll", new(s.PollToken), ct);
 
-    /// <summary>Polls every few seconds until the founder approves, the code expires, or the user cancels.</summary>
+    /// <summary>How long to wait before the next poll, given how long this code has been shown. Quick while someone is
+    /// likely approving it right now; slow after that, so a PC left on the pairing screen (or in the tray) costs little.
+    /// Approving later still connects within 20 s.</summary>
+    public static TimeSpan PollDelay(TimeSpan shownFor) =>
+        shownFor < TimeSpan.FromMinutes(2) ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(20);
+
+    /// <summary>Polls until the founder approves, the code expires, or the user cancels: every 3 s for the first two
+    /// minutes, then every 20 s (<see cref="PollDelay"/>). <paramref name="every"/> fixes the interval (tests).</summary>
     public static async Task<DeviceCredentials?> WaitForApprovalAsync(
         HttpClient http, PairingSession s, TimeSpan? every, CancellationToken ct, Action<bool>? reachable = null)
     {
-        var step = every ?? TimeSpan.FromSeconds(3);
+        var shown = System.Diagnostics.Stopwatch.StartNew();
         while (!ct.IsCancellationRequested)
         {
             try
@@ -46,7 +53,7 @@ public static class Pairing
                 if (r.Status == "expired") return null;
             }
             catch (ServerUnreachableException) { reachable?.Invoke(false); /* offline: keep waiting; the code stays valid for 15 minutes */ }
-            await Task.Delay(step, ct);
+            await Task.Delay(every ?? PollDelay(shown.Elapsed), ct);
         }
         return null;
     }

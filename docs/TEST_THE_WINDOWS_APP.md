@@ -3,7 +3,7 @@
 Use a test shop (`TST001`). Nothing here touches V3. Allow about 15 minutes.
 
 ## What you need
-- `dist\AutoPrintSetup-4.0.6.exe` (about 59 MB; `dist\AutoPrintSetup.exe` is the same file under the fixed name the shop dashboard's download link uses). Rebuild with `powershell -ExecutionPolicy Bypass -File apps\desktop\installer\build.ps1 -Version 4.0.6`.
+- `dist\AutoPrintSetup-4.0.9.exe` (about 59 MB; `dist\AutoPrintSetup.exe` is the same file under the fixed name the shop dashboard's download link uses). Rebuild with `powershell -ExecutionPolicy Bypass -File apps\desktop\installer\build.ps1 -Version 4.0.9`.
 - `dist\SHOP_LINK.txt`: your private dashboard link for TST001. Keep it private; anyone with it can manage that shop. Revoke it any time through the founder endpoint (label `founder-test`).
 - A printer. The virtual printer `AutoPrint-Spike-PDF` makes a file, not paper. The Kyocera is the real test but is **not certified yet**: use it only for trial pages.
 
@@ -21,6 +21,12 @@ Use a test shop (`TST001`). Nothing here touches V3. Allow about 15 minutes.
 2. Pick a PDF, choose options, submit.
 3. In the app a card appears (and a tray notification). Press **Preview** to see the pages, then **Approve and print**.
 4. The customer page should move to "printing" and then "Sent to printer".
+
+## What is new in 4.0.9 (4 December)
+- **Jobs sent by WhatsApp are labelled.** A job card shows **WhatsApp** (or "Other app"), the sender's WhatsApp name with the last 4 digits of the number (like `Ravi ··4821`), and the customer's note as "Customer wrote: “…”". Website jobs look exactly as before.
+- The app now reports its real version (it said 4.0.4 since 4.0.4).
+- **Install on a shop PC:** run `AutoPrintSetup-4.0.9.exe` over the old version (Windows may warn: **More info > Run anyway**). The installer closes the running app, then offers **Open AutoPrint now** at the end; leave it ticked. Pairing, printer choice and settings live in `%LOCALAPPDATA%\AutoPrintV4`, which an upgrade does not touch (checked in `AutoPrint.iss`; not yet tried on a shop PC). Do it when no job is printing. Check the version in the app's support/about line: 4.0.9.
+- What to try (after WhatsApp is live): send a PDF to the WhatsApp number with `TST001`, tap Confirm; the card should show the WhatsApp label, name and last 4 digits.
 
 ## What is new in 4.0.8 (16 November)
 - **Server address:** stays `https://autoprint-v4.vercel.app` (the move to `auto-print-v4.vercel.app` was reversed on 3 Dec 2026, decision H-23). A computer that saved the second address is moved back by itself, no new pairing.

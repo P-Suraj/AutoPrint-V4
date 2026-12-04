@@ -16,6 +16,17 @@ Reads AUTOPRINT_V4_MAINTENANCE_TOKEN from .env. Nothing here prints a secret exc
   PY scripts/ap_remote.py remove-email owner@example.com                       stop allowing it
   PY scripts/ap_remote.py status                                              is the site up, can it reach the database, which database updates are applied
   PY scripts/ap_remote.py migrate                                             apply the database updates that are still pending, and list them
+  PY scripts/ap_remote.py intake-add-whatsapp --phone-number-id 123456789012345 [--shop ABC123] [--label "AutoPrint"]
+                                                                              PDFs sent to that WhatsApp number become jobs once the
+                                                                              sender taps Confirm (H-26): without
+                                                                              --shop (AutoPrint's one number, H-25) each goes to the shop
+                                                                              whose code is in its caption or the sender's last text
+  PY scripts/ap_remote.py intake-add-generic [--shop ABC123] [--label "email bot"]
+                                                                              a channel for another service; prints its token ONCE
+  PY scripts/ap_remote.py intake-list [--shop ABC123]                         intake channels (no secrets) and their last 7 days:
+                                                                              accepted, held, routed after hold, expired_no_code, ignored,
+                                                                              and WhatsApp drafts: confirmed, cancelled, expired, open
+  PY scripts/ap_remote.py intake-disable --channel <channel id>               stop a channel (nothing is deleted)
 
 Reports are in scripts/ap_report.py (one shop in detail, or --all).
 
@@ -78,6 +89,14 @@ def render_status(d: dict) -> str:
         out.append("Apply them with:  PY scripts/ap_remote.py migrate")
     else:
         out.append("Nothing pending: the database matches the code that is live.")
+    w = d.get("whatsapp")
+    if w:
+        if w.get("token") == "ok":
+            out.append("WhatsApp: access token OK (Meta accepted it).")
+        else:
+            out.append(f"WhatsApp: access token {w.get('token', '?').upper()}: code {w.get('code', '-')} {w.get('message', '')}".rstrip())
+            out.append("    Make a new token (docs/pilot/WHATSAPP_SETUP.md, system user), then run "
+                       "scripts\\setup_whatsapp_env.ps1 -TokenOnly and scripts\\set_vercel_env.py, and redeploy.")
     if d["not_in_this_deployment"]:
         out.append("WARNING: the database has updates the live code does not know (an older version of the site is live):")
         out += [f"    {m}" for m in d["not_in_this_deployment"]]
@@ -153,6 +172,10 @@ def main(argv=None) -> int:
     a = sub.add_parser("add-email"); a.add_argument("code"); a.add_argument("email"); a.add_argument("--label", default="owner")
     a = sub.add_parser("remove-email"); a.add_argument("email")
     a = sub.add_parser("revoke-link"); a.add_argument("code"); a.add_argument("--label", required=True)
+    a = sub.add_parser("intake-add-whatsapp"); a.add_argument("--shop"); a.add_argument("--phone-number-id", required=True); a.add_argument("--label")
+    a = sub.add_parser("intake-add-generic"); a.add_argument("--shop"); a.add_argument("--label")
+    a = sub.add_parser("intake-list"); a.add_argument("--shop")
+    a = sub.add_parser("intake-disable"); a.add_argument("--channel", required=True)
     args = p.parse_args(argv)
 
     if args.cmd == "shops":
@@ -198,6 +221,26 @@ def main(argv=None) -> int:
         print(render_migrate(post("/v1/internal/migrate", {})))
     elif args.cmd == "revoke-link":
         print(post("/v1/internal/shop-login", {"shop_code": args.code, "revoke_label": args.label}))
+    elif args.cmd == "intake-add-whatsapp":
+        r = post("/v1/internal/intake-channel", {"kind": "whatsapp_cloud", "shop_code": args.shop,
+                                                  "phone_number_id": args.phone_number_id, "label": args.label})
+        print(f"WhatsApp channel {r['channel_id']} added " + (f"for shop {r['shop_code']}." if r["shop_code"] else
+              "with no shop: each PDF goes to the shop whose code is in its caption or the sender's last text."))
+        print(f"It works once the three AUTOPRINT_V4_WHATSAPP_* settings are on the site and Meta's webhook points at "
+              f"{BASE}/v1/intake/whatsapp (field: messages).")
+    elif args.cmd == "intake-add-generic":
+        r = post("/v1/internal/intake-channel", {"kind": "generic", "shop_code": args.shop, "label": args.label})
+        print(f"Generic channel {r['channel_id']} added " + (f"for shop {r['shop_code']}." if r["shop_code"] else
+              "with no shop: each file goes to the shop whose code is in its note."))
+        print("Token (shown once; only its hash is stored; the service sends it as the X-Intake-Token header to "
+              f"{BASE}/v1/intake/generic):")
+        print(f"  {r['token']}")
+    elif args.cmd == "intake-list":
+        import ap_admin             # same folder; one place formats the channel list
+        print(ap_admin.render_intake_channels(get("/v1/internal/intake-channels" + (f"?shop={args.shop.strip().upper()}" if args.shop else ""))["channels"]))
+    elif args.cmd == "intake-disable":
+        r = post(f"/v1/internal/intake-channel/{args.channel.strip()}/disable", {})
+        print(f"channel {r['channel_id']} is off. Messages to it are no longer turned into jobs.")
     return 0
 
 

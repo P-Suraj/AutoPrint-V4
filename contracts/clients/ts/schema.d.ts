@@ -245,6 +245,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/intake/generic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Intake Generic
+         * @description Any other service (an email bot, Twilio, n8n, ...) sends one PDF with the channel's token. Same pipeline as
+         *     WhatsApp: the job waits for the shopkeeper's approval. 503 means try again with the same message_id.
+         */
+        post: operations["intakeGeneric"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orders/{order_id}": {
         parameters: {
             query?: never;
@@ -716,6 +737,24 @@ export interface components {
             sha256: string;
         };
         /**
+         * IntakeResult
+         * @description Answer of the generic intake endpoint. accepted: a job now waits for the shopkeeper's approval. duplicate: this
+         *     message id was seen before; nothing new was made. ignored: not a job (reason says why: file_not_pdf, pdf_unreadable,
+         *     pdf_encrypted, file_too_large, rate_limited, queue_full, no_rate_card, shop_not_accepting, ...). held (a channel with
+         *     no shop only): no usable shop code in the note; the file is kept 1 hour for a code from the same sender_ref.
+         */
+        IntakeResult: {
+            /** Order Short Code */
+            order_short_code?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Result
+             * @description accepted | duplicate | ignored | held
+             */
+            result: string;
+        };
+        /**
          * JobListResponse
          * @description The shop app's poll. Calling it is also the heartbeat: one request does both. `wake` is absent when the
          *     server cannot send wake signals; the app then checks in more often.
@@ -778,6 +817,11 @@ export interface components {
              */
             job_id: string;
             /**
+             * Note
+             * @description The sender's message caption, verbatim (at most 200 characters)
+             */
+            note?: string | null;
+            /**
              * Order Files
              * @description How many files the customer sent in this order
              * @default 1
@@ -794,6 +838,17 @@ export interface components {
             page_count: number;
             /** Page Range */
             page_range: string | null;
+            /**
+             * Sender Label
+             * @description Sender's profile name and the last 4 digits of the number (never the full number)
+             */
+            sender_label?: string | null;
+            /**
+             * Source
+             * @description Where the order came from: web, whatsapp or intake (another service)
+             * @default web
+             */
+            source: string;
             status: components["schemas"]["JobStatus"];
         };
         /** LeaseResponse */
@@ -1139,6 +1194,11 @@ export interface components {
             color_available: boolean;
             /** Name */
             name: string;
+            /**
+             * Whatsapp Number
+             * @description AutoPrint's WhatsApp number (digits with country code, e.g. 919876543210) that routes a PDF to a shop by its code; null when WhatsApp intake is not set up
+             */
+            whatsapp_number?: string | null;
         };
         /**
          * ShopSettings
@@ -2776,6 +2836,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PairStartResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Upgrade Required */
+            426: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    intakeGeneric: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-intake-token": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * Format: binary
+                     * @description The PDF (at most 25 MB)
+                     */
+                    file: string;
+                    /** @description The caller's own unique id for this message; a repeated id makes nothing new */
+                    message_id: string;
+                    /** @description Caption; simple settings are read from it ("2 copies", "colour", "both sides", "pages 1-5"); shown verbatim (200 characters) */
+                    note?: string;
+                    /** @description Shown to the shopkeeper (first 40 characters) */
+                    sender_name?: string;
+                    /** @description Phone number or address; only its last 4 characters are kept */
+                    sender_ref?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeResult"];
                 };
             };
             /** @description Bad Request */

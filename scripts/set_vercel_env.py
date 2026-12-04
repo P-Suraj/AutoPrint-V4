@@ -36,8 +36,15 @@ def main() -> int:
     ap.add_argument("--keep-maintenance-token", action="store_true")
     args = ap.parse_args()
 
-    link = json.loads((ROOT / ".vercel" / "project.json").read_text())
-    if link.get("projectId") != V4_PROJECT_ID:
+    # `vercel link` writes .vercel/project.json; the newer repository link writes .vercel/repo.json. Either must name
+    # the V4 project, so this script can never write to another project.
+    ids = set()
+    pj, rj = ROOT / ".vercel" / "project.json", ROOT / ".vercel" / "repo.json"
+    if pj.exists():
+        ids.add(json.loads(pj.read_text()).get("projectId"))
+    if rj.exists():
+        ids |= {p.get("id") for p in json.loads(rj.read_text()).get("projects", [])}
+    if V4_PROJECT_ID not in ids:
         raise SystemExit("this folder is not linked to the V4 Vercel project; refusing to write environment variables")
 
     env = dotenv()
@@ -74,6 +81,21 @@ def main() -> int:
     }
     if env.get("AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"):   # public by design; email sign-in and the shop app's wake signals
         values["AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"] = env["AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY"]
+    # WhatsApp intake (docs/INTAKE_DESIGN.md): sent only when all three are in .env; without them the WhatsApp routes
+    # answer 404. Removing them from .env does not remove them from Vercel (do that in the Vercel dashboard).
+    whatsapp = ["AUTOPRINT_V4_WHATSAPP_APP_SECRET", "AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN", "AUTOPRINT_V4_WHATSAPP_VERIFY_TOKEN"]
+    if all(env.get(n) for n in whatsapp):
+        values.update({n: env[n] for n in whatsapp})
+    elif any(env.get(n) for n in whatsapp):
+        raise SystemExit("set all three AUTOPRINT_V4_WHATSAPP_* values in .env, or none; nothing was pushed to Vercel")
+    # AutoPrint's one WhatsApp number (H-25): public, not sensitive (customers see it on the shop page). Digits with
+    # country code, 8 to 15 of them; the API ignores any other value and only shows it when the three above are set.
+    number = env.get("AUTOPRINT_V4_WHATSAPP_NUMBER", "").strip()
+    if number:
+        if not (number.isascii() and number.isdigit() and 8 <= len(number) <= 15):
+            raise SystemExit("AUTOPRINT_V4_WHATSAPP_NUMBER must be digits only with the country code (e.g. 919876543210); "
+                             "nothing was pushed to Vercel")
+        values["AUTOPRINT_V4_WHATSAPP_NUMBER"] = number
     # The maintenance token must also exist locally (git-ignored .env) so scripts can call the protected
     # endpoints. Generate it once, save it, and reuse it unless a new one is requested.
     token = env.get("AUTOPRINT_V4_MAINTENANCE_TOKEN")
@@ -82,7 +104,7 @@ def main() -> int:
         with (ROOT / ".env").open("a", encoding="utf-8", newline="\n") as f:
             f.write(f"AUTOPRINT_V4_MAINTENANCE_TOKEN={token}\n")
     values["AUTOPRINT_V4_MAINTENANCE_TOKEN"] = token
-    sensitive = {"AUTOPRINT_V4_DATABASE_URL", "AUTOPRINT_V4_SUPABASE_SECRET_KEY", "AUTOPRINT_V4_MAINTENANCE_TOKEN"}
+    sensitive = {"AUTOPRINT_V4_DATABASE_URL", "AUTOPRINT_V4_SUPABASE_SECRET_KEY", "AUTOPRINT_V4_MAINTENANCE_TOKEN", *whatsapp}
 
     for name, value in values.items():
         flags = ["--force", "--yes"] + (["--sensitive"] if name in sensitive else [])

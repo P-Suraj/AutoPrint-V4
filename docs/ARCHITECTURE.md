@@ -48,5 +48,7 @@ The founder cannot pay for an always-on host. The plan is Vercel serverless (reg
 3. **Cold starts.** The first request after idle can be slow. V3 suffered here. Measure upload to quote on the deployed API before trusting it.
 4. **Upload size.** Files go straight to Supabase Storage by signed URL, not through the function. The finalize step downloads the file once (up to 25 MB) inside a function; V3 timed out at this step. Check against the function time limit.
 5. **Database connections.** Serverless needs the Supabase pooler, not a direct connection. Check the pooler address against the project's own dashboard.
+
+**Update, 4 Dec 2026 (G-44, G-48):** items 1 and 2 are out of date. The shop app listens for a wake signal (Supabase Realtime) and checks in every 5 minutes (every minute without the signal), not every 10 s. GitHub Actions is off, so cleanup runs on shop-app check-ins, WhatsApp webhooks and the founder's maintenance call. WhatsApp messages arrive as signed Meta webhooks at `/v1/intake/whatsapp` (`docs/INTAKE_DESIGN.md`).
 6. **Vercel Hobby plan terms.** As far as I know the free plan is for non-commercial use. A shop that pays for AutoPrint may need a paid plan. Check the current terms before the pilot.
 7. **Region.** Founder confirmed 5 Oct 2026: Supabase and Vercel are both in Mumbai (Vercel `bom1`). That is the intended layout; the actual bom1-to-Supabase latency has not been measured yet.

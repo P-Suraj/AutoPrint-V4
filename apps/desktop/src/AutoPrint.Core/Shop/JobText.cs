@@ -87,6 +87,43 @@ public static class JobText
     public static (string Files, string? Total)? OrderLine(JobSummary j) => j.OrderFiles <= 1 ? null
         : ($"One of {j.OrderFiles} files in this order", j.OrderTotalPaise is { } paise ? $"Order total {Money(paise)}" : null);
 
+    /// <summary>Where a request came from, for one that did not come through the website: "WhatsApp" or "Other app".
+    /// Null for the website and for a server too old to say, so those cards look as they always have.</summary>
+    public static string? Source(JobSummary j) => j.Source?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "web" => null,
+        "whatsapp" => "WhatsApp",
+        _ => "Other app",
+    };
+
+    /// <summary>Who sent it ("Ravi ··4821"), on one line. Only for requests that did not come through the website.</summary>
+    public static string? Sender(JobSummary j) => Source(j) is null ? null : Flatten(j.SenderLabel, 60);
+
+    /// <summary>The customer's caption as plain words on one line, cut to 200 characters, and marked as theirs so it is
+    /// never read as something AutoPrint says. Null when there is none.</summary>
+    public static string? Note(JobSummary j) => Flatten(j.Note, 200) is { } n ? $"Customer wrote: “{n}”" : null;
+
+    /// <summary>Untrusted text made safe to show on one line: line breaks, tabs and other control characters become one
+    /// space, invisible formatting characters (right-to-left overrides, zero-width spaces) are dropped, and the text is
+    /// cut to <paramref name="max"/> characters without splitting an emoji or accented letter. Null when nothing is left.</summary>
+    public static string? Flatten(string? text, int max)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var sb = new System.Text.StringBuilder(Math.Min(text.Length, max * 2));
+        bool space = false;
+        foreach (char c in text)
+        {
+            if (char.IsWhiteSpace(c) || char.IsControl(c)) { space = sb.Length > 0; continue; }
+            if (c != '‍' && char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format) continue;   // keep the joiner inside emoji
+            if (space) { sb.Append(' '); space = false; }
+            sb.Append(c);
+        }
+        if (sb.Length == 0) return null;
+        var flat = sb.ToString();
+        var info = new System.Globalization.StringInfo(flat);
+        return info.LengthInTextElements <= max ? flat : info.SubstringByTextElements(0, max - 1).TrimEnd() + "…";
+    }
+
     private static string Fold(string s) => new(s.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
 
     /// <summary>Find by order code (spaces, dashes and letter case ignored) or by part of the document name.</summary>

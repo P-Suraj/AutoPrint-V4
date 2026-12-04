@@ -13,7 +13,7 @@ class ConfigError(RuntimeError):
 @dataclass(frozen=True)
 class Settings:
     database_url: str
-    storage_backend: str = "local"                 # "local" (dev/test) or "supabase" (not wired yet)
+    storage_backend: str = "local"                 # "local" (dev/test) or "supabase" (the live site)
     local_storage_dir: str = ".localstorage"
     public_base_url: str = "http://127.0.0.1:8000"  # used to build signed upload URLs for local storage
     signing_key: str = field(default="", repr=False)
@@ -34,6 +34,26 @@ class Settings:
     maintenance_interval_seconds: int = 60
     environment: str = "development"
     allowed_origins: tuple[str, ...] = ()
+    # WhatsApp Cloud API intake (app/intake.py, docs/INTAKE_DESIGN.md). All three empty (the default): the WhatsApp
+    # routes answer 404 and nothing else changes.
+    whatsapp_app_secret: str = field(default="", repr=False)
+    whatsapp_access_token: str = field(default="", repr=False)
+    whatsapp_verify_token: str = field(default="", repr=False)
+    # AutoPrint's one WhatsApp number (H-25), public: digits with country code, e.g. 919876543210. Shown to customers
+    # (the shop poster's "Send on WhatsApp" link) only when it is valid and WhatsApp intake is fully configured.
+    whatsapp_number: str = ""
+
+    @property
+    def whatsapp_enabled(self) -> bool:
+        return bool(self.whatsapp_app_secret and self.whatsapp_access_token and self.whatsapp_verify_token)
+
+    @property
+    def public_whatsapp_number(self) -> "str | None":
+        """The number customers may message, or None: unset, not 8 to 15 digits, or WhatsApp intake not configured."""
+        n = self.whatsapp_number
+        if self.whatsapp_enabled and n.isascii() and n.isdigit() and 8 <= len(n) <= 15:
+            return n
+        return None
 
     @property
     def limiter_secret(self) -> str:
@@ -87,4 +107,8 @@ def load_settings(env: dict | None = None) -> Settings:
         background_maintenance=e.get("AUTOPRINT_V4_BACKGROUND_MAINTENANCE", "true").strip().lower() in {"1", "true", "yes"},
         environment=e.get("AUTOPRINT_V4_ENVIRONMENT", "development"),
         allowed_origins=_origins(e.get("AUTOPRINT_V4_ALLOWED_ORIGINS", "")),
+        whatsapp_app_secret=e.get("AUTOPRINT_V4_WHATSAPP_APP_SECRET", "").strip(),
+        whatsapp_access_token=e.get("AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN", "").strip(),
+        whatsapp_verify_token=e.get("AUTOPRINT_V4_WHATSAPP_VERIFY_TOKEN", "").strip(),
+        whatsapp_number=e.get("AUTOPRINT_V4_WHATSAPP_NUMBER", "").strip(),
     ).validate()

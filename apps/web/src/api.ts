@@ -42,8 +42,6 @@ async function call<T>(fn: () => Promise<Result<T>>): Promise<T> {
   }
 }
 
-const secretHeader = (secret: string) => ({ "X-Order-Secret": secret });
-
 export const api = {
   getShop: (code: string) => call(() => client.GET("/v1/shops/{shop_code}", { params: { path: { shop_code: code } } })),
   getRates: (code: string) => call(() => client.GET("/v1/shops/{shop_code}/rates", { params: { path: { shop_code: code } } })),
@@ -91,10 +89,7 @@ export function uploadPdf(url: string, headers: Record<string, string>, file: Fi
   });
 }
 
-export { secretHeader };
-
 // ---- shop owner dashboard (/shop). The key comes from the private link and is kept in this browser only.
-const shopKey = (key: string) => ({ "X-Shop-Key": key });
 
 export const shopApi = {
   me: (key: string) => call(() => client.GET("/v1/shop/me", { params: { header: { "x-shop-key": key } } })),
@@ -109,7 +104,6 @@ export const shopApi = {
   saveSettings: (key: string, body: Schemas["ShopSettingsUpdate"]) =>
     call(() => client.POST("/v1/shop/settings", { params: { header: { "x-shop-key": key } }, body })),
 };
-export { shopKey };
 
 // ---- sign-in by email (no key needed: these two calls are how a shopkeeper gets one)
 export const shopAuth = {

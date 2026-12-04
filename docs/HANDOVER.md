@@ -2,6 +2,14 @@
 
 Written so work can resume in a new session with no memory of this one. Read this first, then `docs/IMPLEMENTATION_STATUS.md` (detail and evidence), `docs/DECISIONS.md` (what is frozen), `docs/RUNBOOK.md` (operating a shop).
 
+## 0. CURRENT STATE (read this first; updated 4 Dec 2026)
+
+- **Live** (`https://autoprint-v4.vercel.app`, `main`): website, shop app 4.0.8 with wake signals (G-44), migrations 0001-0022, `privacy.html`. Vercel Hobby, Supabase free. GitHub Actions off.
+- **Built, not live:** branch `wip/2026-12-03-whatsapp-intake`: WhatsApp ordering through one AutoPrint number (H-24..H-28, G-45..G-48), migration 0023, shop app 4.0.9. Deploy steps: section "WhatsApp Phase 1 (G-48)" below; **needs the founder's approval**.
+- **Waiting for the founder:** approve the Phase 1 deploy; make a permanent system-user token; decisions in the status file's "code audit" section; paid requests (H-29): 8 decisions at the end of `docs/PREPAID_PRINTS_DESIGN.md` (first: may AutoPrint be the Razorpay merchant with Route paying shops directly, which changes P-1; ask Razorpay about Route for a new business).
+- **Other branches:** `wip/2026-10-07-payments` (not deployed; its migrations must become 0024 and 0025 and its app 4.0.10).
+- Sections 1 to 8 below describe the state of 6 Oct 2026 and are kept as history; the dated sections further down are newer. Evidence for everything: `docs/IMPLEMENTATION_STATUS.md`.
+
 ## 1. What AutoPrint V4 is
 A customer sends a PDF from a phone (no account); the shopkeeper approves it in a Windows app; the app prints it on the shop's own printer. V4 is a fully separate project from V3 (`F:\Projects\Printer automation`), which must never be modified, deployed over, or connected.
 
@@ -155,6 +163,42 @@ The old account (`zodiacsuraj`, project `prj_XTCCEAjd8cPiwuLoeRqSOqAJc2jh`, `htt
 4. If the old project's environment variables were changed on the old account in the meantime, run `apps\api\.venv\Scripts\python.exe scripts\set_vercel_env.py --keep-maintenance-token` after step 2 (it targets the old project again).
 5. Then resume the 16 November steps below (merge and push the low-CPU branch, migrate 0022, publishable key), reading "the site" as `autoprint-v4.vercel.app`. **`dist\AutoPrintSetup-4.0.8.exe` was built with the new address: rebuild it before installing or releasing** (the source is fixed).
 
+## WhatsApp Phase 1 (G-48), 4 Dec 2026: BUILT AND GREEN, NOT DEPLOYED — waiting for the founder's approval
+
+Branch `wip/2026-12-03-whatsapp-intake`; plan `docs/WHATSAPP_PRODUCTION_PLAN.md`; evidence in the status file. All suites green on 22ecaa9: API 447, database 98, desktop 187 (+7 skipped), web 98 + build.
+
+**Deploy steps (only after the founder says so), in order:**
+1. Founder: permanent system-user token (`docs/pilot/WHATSAPP_SETUP.md` step 3), then `powershell -ExecutionPolicy Bypass -File scripts\setup_whatsapp_env.ps1 -TokenOnly`. Check with `apps\api\.venv\Scripts\python.exe scripts\whatsapp_local.py` ("Access token OK"), then Ctrl+C.
+2. Model: `apps\api\.venv\Scripts\python.exe scripts\set_vercel_env.py --keep-maintenance-token` (pushes the four WhatsApp settings; names printed only).
+3. Model: in `F:\Projects\AutoPrint-V4-main`: `git pull`, `git merge --no-ff wip/2026-12-03-whatsapp-intake`, `git push origin main`; wait for Vercel; `/health/ready` 200.
+4. Model: `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate` (0023), then `ap_remote.py intake-add-whatsapp --phone-number-id 1482058641646323 --label "AutoPrint test number"`, then `ap_remote.py status` ("WhatsApp: access token OK").
+5. Founder: Meta > WhatsApp > Configuration > Callback URL `https://autoprint-v4.vercel.app/v1/intake/whatsapp`, same verify token, Verify and save.
+6. Founder's phone test: TST001; a PDF; Change "2 copies colour both sides"; Confirm (job appears in the shop app; with 4.0.9 it shows "WhatsApp", name, last 4 digits, note); a second PDF and Cancel; "hi"; a photo (answer: PDF only).
+7. Shop PCs: install `dist\AutoPrintSetup-4.0.9.exe` over the old version (pairing kept; steps in `docs/TEST_THE_WINDOWS_APP.md`).
+8. Rollback: Vercel dashboard > Deployments > previous one > Instant Rollback; `ap_remote.py intake-disable --channel <id>`; Meta callback removed. 0023 is additive and stays.
+
+## WhatsApp prototype plan (H-26..H-28), 3 Dec 2026: NOTHING DEPLOYED, waiting for the founder
+
+1. **Privacy page alone:** commit `89784d4` on `main` in worktree `F:\Projects\AutoPrint-V4-main` adds only `apps/web/public/privacy.html` (no WhatsApp code). **PUSHED with the founder's approval, 3 Dec; live and checked (200).** After approval: `git -C ../AutoPrint-V4-main push origin main`, then check `https://autoprint-v4.vercel.app/privacy.html` answers 200 with the page (Vercel serves static files before its rewrites).
+2. Founder: Meta app > App settings > Basic: Privacy policy URL = that address; then publish the app (Live). Meta: an unpublished app receives only the dashboard's test webhooks.
+3. Founder fills the `.env` settings listed in `scripts/whatsapp_local.py`, installs cloudflared (`winget install --id Cloudflare.cloudflared`), runs `apps\api\.venv\Scripts\python.exe scripts\whatsapp_local.py`, pastes the printed callback URL and the verify token into Meta's webhook configuration, subscribes to `messages`. The tunnel address changes every run.
+4. Test from the phone: shop code `TST001`, then a PDF, Confirm / Change / Cancel. Jobs print in the runner's window (no shop app is connected to the local server).
+5. Later, with approval: deploy the WhatsApp branch; then the callback becomes `https://autoprint-v4.vercel.app/v1/intake/whatsapp` (stable).
+
+## WhatsApp and third-party intake (H-24, G-45), 3 Dec 2026: built, NOT live
+
+- Branch `wip/2026-12-03-whatsapp-intake` (from `main` 372900b), committed locally, not pushed. Design `docs/INTAKE_DESIGN.md`; founder setup `docs/pilot/WHATSAPP_SETUP.md`; operations RUNBOOK section 10; evidence in the status file, "3 December 2026: WhatsApp and third-party intake". All suites green on the final code.
+- Customers send a PDF to the shop's WhatsApp number; it becomes a job awaiting approval, labelled WhatsApp with name, last 4 digits and caption. AutoPrint never replies (founder: replies cost money). Any other service plugs in through `/v1/intake/generic` with its own token.
+- Migration `0023_intake_channels.sql` is new on this branch. **The payments branch also has a 0023 and 0024**: when payments is merged after this, renumber payments to 0024 and 0025 again.
+
+- **Changed 3 Dec (H-25, G-46): one AutoPrint WhatsApp number for all shops, routed by shop code** (design section "Update 3 Dec 2026" in `docs/INTAKE_DESIGN.md`). Built and committed: routing by code, files without a code held 1 hour, poster QR and shop-page link, setup guide rewritten. All suites green on the final code (status file, "H-25" sections). Open: with GitHub Actions off, held files expire only while some shop app polls; no 48-hour cap for held files yet.
+
+### Next steps, in order
+1. Founder: add a contact email to `apps/web/public/privacy.html` and read it.
+2. Founder says when to put it live (no WhatsApp account needed; it stays off until the three settings exist). Model: merge to `main`, push, then `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate` (0023), check `/health/ready`, `/privacy.html`, and that `/v1/intake/whatsapp` answers 404. Optional before WhatsApp: `ap_remote.py intake-add-generic --shop TST001` and send a test PDF with `curl` to prove the path live.
+3. Founder: ONE AutoPrint WhatsApp Business number per `docs/pilot/WHATSAPP_SETUP.md` (a separate phone number), puts the three secrets and `AUTOPRINT_V4_WHATSAPP_NUMBER` in `.env`; model runs `set_vercel_env.py --keep-maintenance-token` and redeploys; founder connects the number once (`ap_remote.py intake-add-whatsapp --phone-number-id ID`, no `--shop`), reprints shop posters (they gain the WhatsApp QR), and sends test PDFs (code as a message, code in the caption, no code).
+4. Shop app 4.0.9 (or next free number) with the WhatsApp label must be built and installed for the label to show; older apps show the job without it.
+
 ## 3 Dec 2026, evening: releasing the low-CPU branch
 
 Founder said to do all pending steps. Tests green after one docstring fix; installer 4.0.8 rebuilt for the original address; payments branch renumbered (0023/0024, app 4.0.9) in worktree `F:\Projects\AutoPrint-V4-payments`. Evidence and open defects: status file, "3 December 2026, evening". Release progress is recorded below this line as it happens.
@@ -162,7 +206,7 @@ Founder said to do all pending steps. Tests green after one docstring fix; insta
 - **Night, 3 Dec: LIVE.** Founder pushed `main` (51ab1fa); publishable key added to Vercel and redeployed; 0022 applied live; site healthy. Remaining, in order: (1) DONE, founder reports the test order printed fine; was: founder installs `dist\AutoPrintSetup-4.0.8.exe` on the shop PC and sends a test PDF to `/s/TST001` (`docs/TEST_THE_WINDOWS_APP.md`, "What is new in 4.0.8"); (2) founder publishes GitHub release v4.0.8 with `dist\AutoPrintSetup.exe` and `dist\AutoPrintSetup-4.0.8.exe.sha256.txt`; (3) after a few days, read Vercel Usage (Fluid Active CPU). GitHub Actions is OFF (founder): no hourly maintenance, no CI; cleanup runs only on shop app check-ins.
 - Git push from the model: Git Credential Manager had a stale login; the founder's `! git -C ../AutoPrint-V4-main push origin main` worked (a `!` command runs in Bash: use forward slashes or relative paths, backslashes are dropped).
 
-- Merged locally into `main` as `ebbb524` in worktree `F:\Projects\AutoPrint-V4-main`. **Push refused, 3 Dec: "Invalid username or token"** (Git Credential Manager holds a stale GitHub login; `gh` is not installed). Founder: `git -C F:\Projects\AutoPrint-V4-main push origin main` and sign in when the browser opens. Then, in order: check `/health` and `/health/ready`; `appspi\.venv\Scripts\python.exe scriptsp_remote.py migrate` then `status` (0022); publishable key; install `dist\AutoPrintSetup-4.0.8.exe` and send a test PDF to TST001; GitHub release v4.0.8; Vercel Usage after a few days.
+- Merged locally into `main` as `ebbb524` in worktree `F:\Projects\AutoPrint-V4-main`. **Push refused, 3 Dec: "Invalid username or token"** (Git Credential Manager holds a stale GitHub login; `gh` is not installed). Founder: `git -C F:\Projects\AutoPrint-V4-main push origin main` and sign in when the browser opens. Then, in order: check `/health` and `/health/ready`; `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py migrate` then `status` (0022); publishable key; install `dist\AutoPrintSetup-4.0.8.exe` and send a test PDF to TST001; GitHub release v4.0.8; Vercel Usage after a few days.
 
 ## NEW HOST AND LOW-CPU SHOP APP, 16 November 2026 (host move reversed on 3 Dec, see above)
 

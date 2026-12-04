@@ -8,6 +8,7 @@ become the error envelope through the catalog, and nothing secret is ever logged
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -23,12 +24,14 @@ import psycopg2
 from fastapi import APIRouter, FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.concurrency import run_in_threadpool
 
 from app import schemas as s
 from app import report as reports
 from app.db import Database, InvalidText, PoolBusy, check_text, sha256_hex
 from app.email_auth import EmailAuth, EmailAuthError, make_email_auth
+from app import intake as ik
 from app.errors import CATALOG, SQL_RESULT_MAP, SQL_SUCCESS
 from app.pdf_validation import PdfRejected, validate_pdf
 from app.pricing import PricingError, price_job, validate_rules
@@ -47,18 +50,11 @@ ERR = {400: {"model": s.ErrorResponse}, 401: {"model": s.ErrorResponse}, 404: {"
 
 CAN_CANCEL_JOB_STATES = {"awaiting_approval", "approved"}
 REPORT_STATEMENT_TIMEOUT_MS = 25_000     # founder reports read many rows; still under the host's 30 s request limit
-# Whether shop "s" prints in colour. Read through to_jsonb so the statement also runs on a database without
-# migration 0020 (no such column yet): there every shop prints in colour, as before.
-COLOR_ENABLED = "COALESCE((to_jsonb(s)->>'color_enabled')::boolean, true)"
 
 
 class ApiException(Exception):
     def __init__(self, code: str):
         self.error = CATALOG[code]
-
-
-def not_implemented():
-    raise ApiException("not_implemented")
 
 
 def check(result: dict) -> dict:
@@ -82,7 +78,11 @@ def run_maintenance_once(db: Database, storage: Storage) -> dict:
     scheduled workflow, and directly by tests."""
     swept = db.call("sweep")
     deleted, failed = delete_due_documents(db, storage)
-    return {**swept, "documents_deleted": deleted, "documents_failed": failed}
+    held_expired, held_failed = ik.expire_held(db, storage)
+    drafts_expired, drafts_failed = ik.expire_drafts(db, storage)
+    return {**swept, "documents_deleted": deleted, "documents_failed": failed,
+            "held_expired": held_expired, "held_failed": held_failed,
+            "drafts_expired": drafts_expired, "drafts_failed": drafts_failed}
 
 
 def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tuple[int, int]:
@@ -105,10 +105,15 @@ def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tu
 
 
 def create_app(settings: Optional[Settings] = None, *, contract_only: bool = False, email_auth: Optional[EmailAuth] = None,
-               waker: Optional[Waker] = None) -> FastAPI:
-    """contract_only builds the routes without a database; used to export contracts/openapi.json."""
+               waker: Optional[Waker] = None, intake_transport=None) -> FastAPI:
+    """contract_only builds the routes without a database; used to export contracts/openapi.json.
+    intake_transport (tests): an httpx transport that answers the WhatsApp media requests and the replies (POST
+    /{phone_number_id}/messages) instead of the network."""
     db: Optional[Database] = None
     storage: Optional[Storage] = None
+    intake: Optional[ik.Intake] = None
+    media: Optional[ik.WhatsAppMedia] = None
+    replier: Optional[ik.WhatsAppSender] = None
     stop = threading.Event()
 
     if not contract_only:
@@ -118,6 +123,10 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         email_auth = email_auth or make_email_auth(settings.supabase_url, settings.supabase_publishable_key)
         waker = waker or Waker(settings.supabase_url, settings.supabase_secret_key, settings.supabase_publishable_key,
                                settings.limiter_secret)
+        intake = ik.Intake(db, storage, waker, settings.limiter_secret, settings.max_upload_bytes)
+        if settings.whatsapp_enabled:
+            media = ik.WhatsAppMedia(settings.whatsapp_access_token, transport=intake_transport)
+            replier = ik.WhatsAppSender(settings.whatsapp_access_token, transport=intake_transport)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -133,6 +142,10 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             thread.start()
         yield
         stop.set()
+        if media:
+            media.close()
+        if replier:
+            replier.close()
         if db:
             db.close()
 
@@ -217,12 +230,12 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         code = shop_code.strip().upper()
         row = db.one(                                         # one round trip: the shop and whether a computer is online
             "SELECT s.name, s.is_active, EXISTS (SELECT 1 FROM ap.devices d WHERE d.shop_id = s.id AND d.status = 'active' "
-            f"AND d.last_seen_at > now() - make_interval(secs => %s)), {COLOR_ENABLED} FROM ap.shops s WHERE s.code = %s",
+            "AND d.last_seen_at > now() - make_interval(secs => %s)), s.color_enabled FROM ap.shops s WHERE s.code = %s",
             (settings.agent_online_seconds, code))
         if row is None:
             raise ApiException("shop_not_found")
         return s.ShopPublic(code=code, name=row[0], accepting_orders=bool(row[1]), agent_online=bool(row[2]),
-                            color_available=bool(row[3]))
+                            color_available=bool(row[3]), whatsapp_number=settings.public_whatsapp_number)
 
     @customer.get("/shops/{shop_code}/rates", response_model=s.RateCardPublic, operation_id="getShopRates")
     def get_rates(shop_code: str, response: Response):
@@ -371,14 +384,14 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             "SELECT g.gate, rc.id, rc.version, rc.rules, rc.color_enabled, "
             "(SELECT jsonb_object_agg(d.id::text, d.page_count) FROM ap.documents d "
             "WHERE g.gate = 'ok' AND d.order_id = %s AND d.status = 'validated') "
-            f"FROM g LEFT JOIN LATERAL (SELECT r.id, r.version, r.rules, {COLOR_ENABLED} AS color_enabled FROM ap.rate_cards r "
+            "FROM g LEFT JOIN LATERAL (SELECT r.id, r.version, r.rules, s.color_enabled FROM ap.rate_cards r "
             "JOIN ap.orders o ON o.shop_id = r.shop_id JOIN ap.shops s ON s.id = o.shop_id "
             "WHERE g.gate = 'ok' AND o.id = %s AND r.retired_at IS NULL LIMIT 1) rc ON true",
             (limit_bucket(request, "quote"), sha256_hex(x_order_secret), order_id, order_id, order_id))
         if row is None:                                       # the steps one by one
             limit(request, "quote", 300, 600)
             authorize_order(order_id, x_order_secret)
-            rate = db.one(f"SELECT r.id, r.version, r.rules, {COLOR_ENABLED} FROM ap.rate_cards r "
+            rate = db.one("SELECT r.id, r.version, r.rules, s.color_enabled FROM ap.rate_cards r "
                           "JOIN ap.orders o ON o.shop_id = r.shop_id JOIN ap.shops s ON s.id = o.shop_id "
                           "WHERE o.id = %s AND r.retired_at IS NULL", (order_id,))
             pages = None if rate is None else {str(r[0]): r[1] for r in db.rows(
@@ -428,12 +441,9 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             raise ApiException("order_not_found")             # same answer for "wrong secret" and "no such order"
         check(res)
         waker.send(shop_code)                                 # the shop's computers poll now instead of at their next check-in
-        if "payment_mode" in res:                             # ap.submit_order from migration 0019 answers with the payment
-            pay = (res["payment_mode"], res["payment_status"], res["amount_paise"])
-        else:                                                 # a database without 0019: read the payment, as before
-            pay = db.one("SELECT mode, status, amount_paise FROM ap.payments WHERE order_id = %s", (order_id,))
         return s.SubmitOrderResponse(order_id=order_id, job_ids=res["job_ids"], approval_expires_at=res["expires_at"],
-                                     payment_mode=pay[0], payment_status=pay[1], amount_paise=pay[2])
+                                     payment_mode=res["payment_mode"], payment_status=res["payment_status"],
+                                     amount_paise=res["amount_paise"])       # ap.submit_order answers with the payment (0019)
 
     @customer.post("/orders/{order_id}/cancel", response_model=s.CancelOrderResponse, operation_id="cancelOrder")
     def cancel_order(order_id: UUID, x_order_secret: str = Header(...)):
@@ -492,6 +502,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if res.get("swept"):
             try:
                 delete_due_documents(db, storage, limit=10)   # at most once a minute, a few objects
+                ik.expire_due(db, storage, limit=10)          # held WhatsApp files and drafts past their time (H-25, H-26):
+                                                              # one cheap query, the expiry only when something is due
             except Exception as exc:                          # cleanup is retried later; the shop's queue must still arrive
                 log.error("cleanup after poll failed: %s", type(exc).__name__)
         wake = waker.channel(res["shop_code"])
@@ -664,6 +676,133 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         check(db.call("shop_device_revoke", sha256_hex(x_shop_key), device_id))
         return Response(status_code=204)
 
+    # ------------------------------------------------------------ intake connectors (docs/INTAKE_DESIGN.md, app/intake.py)
+    # WhatsApp gets replies (H-26, G-47): sent to the number in the incoming message, held in memory for this request
+    # only, when the message is under 23 h 50 min old and was not seen before. Generic channels never get replies.
+    # Nothing here logs a body, a caption, a name, a number, a token or a URL.
+    intake_router = APIRouter(prefix="/v1/intake", tags=["intake"], responses=ERR)
+
+    async def read_capped(request: Request, cap: int) -> Optional[bytes]:
+        """The raw body, or None when it is larger than `cap` (stops reading as soon as it is)."""
+        declared = request.headers.get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > cap:
+            return None
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > cap:
+                return None
+        return bytes(body)
+
+    @app.get("/v1/intake/whatsapp", include_in_schema=False)
+    def whatsapp_verify(request: Request):
+        """Meta's webhook check: echo hub.challenge when hub.verify_token is ours."""
+        if not settings.whatsapp_enabled:
+            return Response(status_code=404)
+        q = request.query_params
+        token = q.get("hub.verify_token", "")
+        if q.get("hub.mode") == "subscribe" and token and \
+                hmac.compare_digest(sha256_hex(token), sha256_hex(settings.whatsapp_verify_token)):
+            return PlainTextResponse(q.get("hub.challenge", ""))
+        return Response(status_code=403)
+
+    @app.post("/v1/intake/whatsapp", include_in_schema=False)
+    async def whatsapp_webhook(request: Request):
+        """WhatsApp Cloud API notifications. The signature is checked on the raw body before anything is parsed.
+        200 for everything handled or ignored; 503 only for a temporary failure, so Meta sends it again."""
+        if not settings.whatsapp_enabled:
+            return Response(status_code=404)
+        body = await read_capped(request, ik.MAX_WEBHOOK_BYTES)
+        if body is None:
+            return Response(status_code=413)
+        if not ik.valid_signature(settings.whatsapp_app_secret, body, request.headers.get("x-hub-signature-256")):
+            return Response(status_code=401)
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return Response(status_code=400)
+
+        messages = ik.whatsapp_messages(payload)
+        if not messages:                              # delivery statuses (sent/delivered/read), alerts: no database
+            log.info("whatsapp webhook: %s", ik.webhook_summary(payload, None))
+            return JSONResponse({"status": "ok"})
+
+        def handle() -> bool:
+            transient = False
+            log.info("whatsapp webhook: %s", ik.webhook_summary(payload, None))   # each message looks up its channel below
+            try:
+                ik.expire_due(db, storage)                # unconfirmed drafts and held files past their time (H-26)
+            except Exception as exc:                      # the messages still come first
+                log.error("cleanup before webhook failed: %s", type(exc).__name__)
+            for m in messages:
+                try:
+                    channel = intake.channel_for_phone_number(m.phone_number_id)
+                    if channel is None:
+                        log.warning("whatsapp message for a number with no channel")
+                        continue
+                    if m.type in ("interactive", "button"):      # Confirm / Change / Cancel
+                        out = intake.tap(channel[0], m.message_id, m.sender, m.button_id)
+                    elif m.type == "text":
+                        out = intake.text(channel[0], m.message_id, m.sender, m.text, channel_shop=channel[1])
+                    elif m.type != "document" or (m.mime_type or "").split(";")[0].strip().lower() != "application/pdf" \
+                            or not m.media_id:
+                        out = intake.ignore(channel[0], m.message_id, "not_pdf" if m.type == "document" else f"type_{m.type}"[:40],
+                                            reply=ik.TEXT_NOT_PDF if m.type in ik.MEDIA_TYPES else None)
+                    else:
+                        out = intake.process(ik.Incoming(
+                            channel_id=channel[0], shop_code=channel[1], source="whatsapp", message_id=m.message_id,
+                            fetch=lambda cap, mid=m.media_id: media.fetch(mid, cap), sender_ref=m.sender,
+                            sender_name=m.profile_name, note=m.caption, file_name=m.file_name))
+                except ik.TRANSIENT_ERRORS:
+                    transient = True                      # the others are recorded; their retry is a duplicate
+                    continue
+                replier.send_all(m.phone_number_id, m.sender, out.replies, m.timestamp)
+            return transient
+
+        if await run_in_threadpool(handle):
+            e = CATALOG["try_again"]
+            return JSONResponse(status_code=e.http_status, content={"error": {"code": e.code, "message": e.message}},
+                                headers={"Retry-After": "30"})
+        return JSONResponse({"status": "ok"})
+
+    @intake_router.post("/generic", response_model=s.IntakeResult, operation_id="intakeGeneric", openapi_extra={
+        "requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+            "type": "object", "required": ["file", "message_id"],
+            "properties": {
+                "file": {"type": "string", "format": "binary", "description": "The PDF (at most 25 MB)"},
+                "message_id": {"type": "string", "maxLength": 200, "description": "The caller's own unique id for this message; a repeated id makes nothing new"},
+                "sender_name": {"type": "string", "description": "Shown to the shopkeeper (first 40 characters)"},
+                "sender_ref": {"type": "string", "description": "Phone number or address; only its last 4 characters are kept"},
+                "note": {"type": "string", "description": "Caption; simple settings are read from it (\"2 copies\", \"colour\", \"both sides\", \"pages 1-5\"); shown verbatim (200 characters)"}}}}}}})
+    async def intake_generic(request: Request, x_intake_token: str = Header(...)):
+        """Any other service (an email bot, Twilio, n8n, ...) sends one PDF with the channel's token. Same pipeline as
+        WhatsApp: the job waits for the shopkeeper's approval. 503 means try again with the same message_id."""
+        channel = await run_in_threadpool(intake.channel_for_token, x_intake_token)
+        if channel is None:
+            raise ApiException("unauthorized")
+        body = await read_capped(request, settings.max_upload_bytes + 65_536)
+        if body is None:
+            raise ApiException("file_too_large")
+        try:
+            fields = ik.parse_multipart(body, request.headers.get("content-type", ""))
+            text = {k: v[0].decode("utf-8") for k, v in fields.items() if k != "file"}
+        except (ValueError, UnicodeDecodeError):
+            raise ApiException("invalid_request") from None
+        message_id = (text.get("message_id") or "").strip()
+        if not message_id or len(message_id) > 200 or "file" not in fields:
+            raise ApiException("invalid_request")
+        check_text(text)
+        data, file_name = fields["file"]
+        try:
+            out = await run_in_threadpool(intake.process, ik.Incoming(
+                channel_id=channel[0], shop_code=channel[1], source="intake", message_id=message_id,
+                fetch=lambda cap: data, sender_ref=text.get("sender_ref"), sender_name=text.get("sender_name"),
+                note=text.get("note"), file_name=file_name))
+        except ik.Transient:
+            raise ApiException("try_again") from None
+        return s.IntakeResult(result=out.result, reason=out.reason, order_short_code=out.order_short_code)
+
+    app.include_router(intake_router)
     app.include_router(shop)
     app.include_router(customer)
     app.include_router(agent)
@@ -693,7 +832,6 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             return Response(content=data, media_type="application/pdf")
 
     def require_maintenance_token(token: str) -> None:
-        import hmac
         if not settings.maintenance_token or not hmac.compare_digest(
                 sha256_hex(token), sha256_hex(settings.maintenance_token)):
             raise ApiException("unauthorized")
@@ -718,7 +856,15 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         Read-only; applies nothing."""
         require_maintenance_token(x_maintenance_token)
         from app.migrate import migration_status
-        return {"contract_version": s.CONTRACT_VERSION, "api_version": API_VERSION, **migration_status(db)}
+        out = {"contract_version": s.CONTRACT_VERSION, "api_version": API_VERSION, **migration_status(db)}
+        if settings.whatsapp_enabled:                 # one Graph call, only when the founder asks
+            try:
+                row = db.one("SELECT external_id FROM ap.intake_channels WHERE kind = 'whatsapp_cloud' AND enabled "
+                             "ORDER BY created_at LIMIT 1")
+            except Exception:                         # a database without 0023
+                row = None
+            out["whatsapp"] = replier.check(row[0]) if row else {"token": "unknown", "message": "no WhatsApp channel yet"}
+        return out
 
     @app.post("/v1/internal/shop", include_in_schema=False)
     def provision_shop(body: dict, x_maintenance_token: str = Header("")):
@@ -808,6 +954,10 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             storage.delete(key)
             db.one("SELECT ap.mark_document_deleted(%s)", (document_id,))
             n += 1
+        # a deletion request also removes who sent it: the WhatsApp/intake name with the last 4 digits, the caption, and
+        # the confirmed draft that made the order (its sender hash and caption). Its object was the document's, deleted above.
+        db.one("WITH o AS (UPDATE ap.orders SET sender_label = NULL, sender_note = NULL WHERE id = ANY(%s) RETURNING 1), "
+               "d AS (DELETE FROM ap.intake_drafts WHERE order_id = ANY(%s) RETURNING 1) SELECT 1", (ids, ids))
         remaining = db.one("SELECT count(*) FROM ap.documents WHERE order_id = ANY(%s) AND deleted_at IS NULL", (ids,))[0]
         return {"orders_matched": len(orders), "purged": which, "documents_deleted_now": n, "documents_remaining": remaining,
                 "matches": [{"which": i, "created_at": o[1], "status": o[2], "purged_now": i == which}
@@ -915,6 +1065,40 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         key = secrets.token_hex(32)
         res = check(db.call("shop_login_create", shop_code, "link", sha256_hex(key), label))
         return {"login_id": res["login_id"], "key": key}
+
+    # ------------------------------------------------------------ founder: intake channels (scripts/ap_remote.py intake-*)
+    @app.post("/v1/internal/intake-channel", include_in_schema=False)
+    def intake_channel_add(body: dict, x_maintenance_token: str = Header("")):
+        """Adds a WhatsApp number (kind "whatsapp_cloud", Meta's phone_number_id) or a new generic channel (kind
+        "generic"), tied to a shop, or with no shop_code to none: then it routes each file by shop code (H-25).
+        For a generic channel the server makes the token, returns it once and stores its hash."""
+        require_maintenance_token(x_maintenance_token)
+        check_text(body)
+        kind, label = str(body.get("kind", "")), body.get("label")
+        shop_code = None if body.get("shop_code") in (None, "") else str(body["shop_code"])
+        label = None if label is None else str(label)[:80]
+        token = None
+        if kind == "whatsapp_cloud":
+            res = check(db.call("intake_channel_add", shop_code, kind, str(body.get("phone_number_id", "")).strip(), None, label))
+        elif kind == "generic":
+            token = ik.new_generic_token()
+            res = check(db.call("intake_channel_add", shop_code, kind, None, sha256_hex(token), label))
+        else:
+            raise ApiException("invalid_request")
+        return {"channel_id": res["channel_id"], "shop_code": res["shop_code"], "kind": kind, **({"token": token} if token else {})}
+
+    @app.get("/v1/internal/intake-channels", include_in_schema=False)
+    def intake_channel_list(shop: Optional[str] = None, x_maintenance_token: str = Header("")):
+        """Every intake channel (or one shop's), without secrets, with the last 7 days' counts: accepted, held (routed
+        after hold, still waiting, expired with no code), code texts and ignored."""
+        require_maintenance_token(x_maintenance_token)
+        return {"channels": check(db.call("intake_channel_list", shop))["channels"]}
+
+    @app.post("/v1/internal/intake-channel/{channel_id}/disable", include_in_schema=False)
+    def intake_channel_disable(channel_id: UUID, x_maintenance_token: str = Header("")):
+        require_maintenance_token(x_maintenance_token)
+        check(db.call("intake_channel_disable", channel_id))
+        return {"channel_id": str(channel_id), "enabled": False}
 
     @app.get("/health", tags=["platform"], operation_id="health")
     def health():

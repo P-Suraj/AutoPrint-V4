@@ -321,6 +321,15 @@ public class NetworkEdgeTests
         var cred = await Pairing.WaitForApprovalAsync(http, session, TimeSpan.FromMilliseconds(5), default);
         Assert.Equal((device, "secret", "TST001"), (cred!.DeviceId, cred.DeviceSecret, cred.ShopCode));
     }
+
+    [Fact]
+    public void Pairing_polls_quickly_for_two_minutes_then_every_20_seconds()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(3), Pairing.PollDelay(TimeSpan.Zero));
+        Assert.Equal(TimeSpan.FromSeconds(3), Pairing.PollDelay(TimeSpan.FromSeconds(119)));
+        Assert.Equal(TimeSpan.FromSeconds(20), Pairing.PollDelay(TimeSpan.FromMinutes(2)));
+        Assert.Equal(TimeSpan.FromSeconds(20), Pairing.PollDelay(TimeSpan.FromMinutes(14)));
+    }
 }
 
 public class LocalStateTests

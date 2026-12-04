@@ -430,7 +430,7 @@ public partial class MainWindow : Window
                 {
                     if (!bundled.Add(j.OrderShortCode)) continue;
                     bool shown = _openOrders.Contains(j.OrderShortCode);
-                    var all = $"{shown}|{Offline}|" + string.Join(";", files.Select(f => $"{f.JobId:N}|{_busy.ContainsKey(f.JobId)}|{Block(f, s)}|{Caution(f)}|{f.DocumentName}|{f.AmountPaise}|{f.ApprovalExpiresAt}|{f.OrderFiles}|{f.OrderTotalPaise}"));
+                    var all = $"{shown}|{Offline}|" + string.Join(";", files.Select(f => $"{f.JobId:N}|{_busy.ContainsKey(f.JobId)}|{Block(f, s)}|{Caution(f)}|{f.DocumentName}|{f.AmountPaise}|{f.ApprovalExpiresAt}|{f.OrderFiles}|{f.OrderTotalPaise}|{f.Source}|{f.SenderLabel}|{f.Note}"));
                     wanted.Add(new("o:" + j.OrderShortCode, all, () => OrderCard(files, s, shown)));
                     continue;
                 }
@@ -439,7 +439,7 @@ public partial class MainWindow : Window
                 var stage = s.Current is { } c && c.JobId == j.JobId ? c.Stage : Stage.Idle;
                 string? caution = j.Status == JobStatus.AwaitingApproval ? Caution(j) : null;
                 var why = _runs.GetValueOrDefault(j.JobId);
-                var sig = $"{j.Status}|{busy}|{_confirmRetry == j.JobId}|{block}|{Offline}|{stage}|{j.DocumentName}|{j.AmountPaise}|{j.AttemptCount}|{j.ApprovalExpiresAt}|{caution}|{why?.Reason}|{why?.Detail}|{(_queueLook.TryGetValue(j.JobId, out var look) ? look : null)}|{_leftByItself.Contains(j.JobId)}|{(_confirmRetry == j.JobId ? _retryStep : null)}|{j.OrderFiles}|{j.OrderTotalPaise}";
+                var sig = $"{j.Status}|{busy}|{_confirmRetry == j.JobId}|{block}|{Offline}|{stage}|{j.DocumentName}|{j.AmountPaise}|{j.AttemptCount}|{j.ApprovalExpiresAt}|{caution}|{why?.Reason}|{why?.Detail}|{(_queueLook.TryGetValue(j.JobId, out var look) ? look : null)}|{_leftByItself.Contains(j.JobId)}|{(_confirmRetry == j.JobId ? _retryStep : null)}|{j.OrderFiles}|{j.OrderTotalPaise}|{j.Source}|{j.SenderLabel}|{j.Note}";
                 wanted.Add(new(j.JobId.ToString(), sig, () => JobCard(j, busy, block, stage, caution)));
             }
         }
@@ -640,6 +640,7 @@ public partial class MainWindow : Window
         detail.Add(JobText.Plural(files.Sum(JobText.Sides), "side", "sides") + " in all");
         if (files.Any(f => f.Color)) { var c = detail.Add(files.All(f => f.Color) ? "Colour" : "Some in colour"); c.Foreground = Ui.Brush("Brand"); c.FontWeight = FontWeights.SemiBold; }
         mid.Children.Add(detail);
+        if (JobText.Source(first) is not null) Ui.AddOrigin(mid, first with { Note = null });   // each file's own words are on its row
         timing.Margin = new Thickness(0, 2, 0, 0); mid.Children.Add(timing);
         Grid.SetColumn(mid, 1); grid.Children.Add(mid);
 
@@ -718,6 +719,7 @@ public partial class MainWindow : Window
         var colour = detail.Add(JobText.Colour(j), "Soft"); if (j.Color) { colour.Foreground = Ui.Brush("Brand"); colour.FontWeight = FontWeights.SemiBold; }
         detail.Add(JobText.SidesChoice(j), "Soft");
         mid.Children.Add(detail);
+        if (JobText.Note(j) is not null) Ui.AddOrigin(mid, j with { Source = null }, oneLine: true);   // the customer's words only; where from is on the card
         if (busy) { var sending = Ui.T("Sending your answer…", "Soft"); sending.Margin = new Thickness(0, 2, 0, 0); mid.Children.Add(sending); }
         g.Children.Add(mid);
 
@@ -757,6 +759,7 @@ public partial class MainWindow : Window
         mid.Children.Add(detail);
         var paper = Ui.T(JobText.PaperLine(j), "Soft"); paper.Margin = new Thickness(0, 2, 0, 0);
         mid.Children.Add(paper);
+        Ui.AddOrigin(mid, j);                                                   // WhatsApp or another app: where from, who, their words
         if (timing is not null) { timing.Margin = new Thickness(0, 2, 0, 0); mid.Children.Add(timing); }
         Grid.SetColumn(mid, 1); grid.Children.Add(mid);
 
