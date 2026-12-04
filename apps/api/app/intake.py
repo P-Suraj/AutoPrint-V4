@@ -394,17 +394,30 @@ class WhatsAppSender:
                                   timeout=httpx.Timeout(timeout, connect=5.0), follow_redirects=False)
 
     def check(self, phone_number_id: str) -> dict:
-        """Does Meta accept the access token? For the founder's status command only (one small Graph call).
-        Answers {"token": "ok"} or {"token": "invalid", "code": "190/463", "message": "..."}; never the token."""
+        """Can this token SEND from the number? For the founder's status command only (one Graph call).
+        Reading the number is not enough: on 4 Dec 2026 a system-user token without the WhatsApp account assigned
+        could read it while every reply failed with code 10. So this posts a message with an empty recipient, which
+        can never be delivered, and reads Meta's refusal: a permission error (10, 200, 3, 100/33) means no send
+        access; any other refusal means Meta got past the permission check. Answers {"token": "ok"},
+        {"token": "invalid"|"no_send_access"|"error", "code": "...", "message": "..."}; never the token."""
         try:
-            r = self._http.get(f"{GRAPH_BASE}/{phone_number_id}", params={"fields": "id"})
+            r = self._http.post(f"{GRAPH_BASE}/{phone_number_id}/messages", json={
+                "messaging_product": "whatsapp", "recipient_type": "individual", "to": "",
+                "type": "text", "text": {"body": "."}})
         except httpx.HTTPError as exc:
             return {"token": "unknown", "message": type(exc).__name__}
-        if r.status_code == 200:
+        if r.status_code < 300:
             return {"token": "ok"}
         code, msg = meta_error(r)
-        return {"token": "invalid" if code.startswith("190") else "error", "http": r.status_code, "code": code,
-                "message": msg.strip('"')}
+        if code.startswith("190"):
+            state = "invalid"
+        elif code.split("/")[0] in ("10", "200", "3") or code == "100/33":
+            state = "no_send_access"
+        elif r.status_code == 400:
+            return {"token": "ok"}
+        else:
+            state = "error"
+        return {"token": state, "http": r.status_code, "code": code, "message": msg.strip('"')}
 
     @staticmethod
     def payload(to: str, reply: Reply) -> dict:
