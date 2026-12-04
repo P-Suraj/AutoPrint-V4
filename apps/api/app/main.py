@@ -54,7 +54,7 @@ REPORT_STATEMENT_TIMEOUT_MS = 25_000     # founder reports read many rows; still
 # migration 0020 (no such column yet): there every shop prints in colour, as before.
 COLOR_ENABLED = "COALESCE((to_jsonb(s)->>'color_enabled')::boolean, true)"
 # Whether shop "s" is paid online before it prints: switched on, and its own payment account linked. Read the same
-# way, so the statement also runs on a database without migration 0024: there no shop takes payment online.
+# way, so the statement also runs on a database without migration 0026: there no shop takes payment online.
 ONLINE_PAYMENTS = "COALESCE((to_jsonb(s)->>'online_payments')::boolean AND to_jsonb(s)->>'finflow_merchant_id' IS NOT NULL, false)"
 # Idempotency keys sent to the payment service are made from our own ids with this fixed namespace, so asking
 # again for the same payment attempt or the same refund always sends the same key.
@@ -738,7 +738,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             order_id=order_id, short_code=v["short_code"], shop_name=v["shop_name"], status=v["status"],
             approval_expires_at=v["approval_expires_at"], payment_mode=v["payment_mode"], payment_status=v["payment_status"],
             amount_paise=v["amount_paise"], can_cancel=v["can_cancel"],
-            # the payment keys come from migration 0024; a database without it answers as before
+            # the payment keys come from migration 0026; a database without it answers as before
             pay_by=v.get("pay_by"), refund_status=v.get("refund_status"), refund_paise=v.get("refund_paise") or 0,
             payment_claimed=bool(v.get("payment_claimed")), payment_rail=v.get("payment_rail"),
             jobs=[s.OrderJobView(job_id=j["job_id"], document_name=j["document_name"], status=j["status"],
@@ -917,7 +917,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                               rate_card_version=res.get("rate_card_version") if rules else None,
                               bw=s.RateTable(**rules["bw"]) if rules else None,
                               color=s.RateTable(**rules["color"]) if rules else None,
-                              # from migration 0024. "Available" also needs this API to have a payment service:
+                              # from migration 0026. "Available" also needs this API to have a payment service:
                               # without one the switch could only ever answer "payments_unavailable"
                               payments_available=bool(res.get("payments_available")) and payments_on,
                               online_payments=bool(res.get("online_payments")), print_mode=res.get("print_mode") or "manual",
@@ -949,7 +949,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         args = [sha256_hex(x_shop_key), name, body.color_enabled, rules]
         if body.online_payments is not None or body.print_mode is not None:
             # the two newer arguments are sent only when asked for, so every other change still works on a database
-            # without migration 0024
+            # without migration 0026
             if body.online_payments and not payments_on:
                 raise ApiException("payments_unavailable")
             args += [body.online_payments, body.print_mode.value if body.print_mode else None]
@@ -969,7 +969,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             raise ApiException("invalid_request")
         key_hash = sha256_hex(x_shop_key)
         mine = check(db.call("shop_settings", key_hash))
-        if not mine.get("shop_id"):                           # a database without the UPI part of migration 0024
+        if not mine.get("shop_id"):                           # a database without the UPI part of migration 0026
             raise ApiException("payments_unavailable")
         try:
             merchant = finflow.upsert_merchant(external_ref=str(mine["shop_id"]), display_name=mine["shop_name"],
@@ -1256,7 +1256,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         dashboard link stops working. The shop computer keeps showing and printing what was already sent. Nothing is
         deleted, and switching back on restores everything. The change is written to the events table (no names).
 
-        Payment (migration 0024): "finflow_merchant_id" links the shop's own payment account (null unlinks it, which
+        Payment (migration 0026): "finflow_merchant_id" links the shop's own payment account (null unlinks it, which
         also switches online payments off and the print mode back to manual), "payment_rail" says how that account is
         paid ("verified" when a link does not say; "upi_direct" for a shop paid straight to its UPI ID, which a
         shopkeeper normally sets up himself on the dashboard), "online_payments" switches them on or off, "print_mode"
@@ -1297,7 +1297,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             new_active = old_active if active is None else active
             changed = {"renamed": new_name != old_name, "is_active_changed": new_active != old_active}
             pay = {}
-            if payment:                                       # these columns are read only when asked for (no 0024, no columns)
+            if payment:                                       # these columns are read only when asked for (no 0026, no columns)
                 cur.execute("SELECT finflow_merchant_id, online_payments, print_mode, payment_rail FROM ap.shops WHERE id = %s", (shop_id,))
                 old = cur.fetchone()
                 new_merchant = merchant if relink else old[0]

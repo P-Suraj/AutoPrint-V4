@@ -125,7 +125,7 @@ class Shop:
 
 
 class PaidShop(Shop):
-    """A shop that takes payment online (migration 0024). mode is 'manual' or 'auto'; rail is 'verified' (a payment
+    """A shop that takes payment online (migration 0026). mode is 'manual' or 'auto'; rail is 'verified' (a payment
     service confirms the money) or 'upi_direct' (the shopkeeper does, by approving)."""
     MERCHANT = "m_test_shop"
 

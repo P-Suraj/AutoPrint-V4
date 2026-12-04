@@ -1,4 +1,4 @@
-"""Online payments and print mode (migrations 0023 and 0024; numbered 0022 and 0023 until 3 Dec 2026), on a real database.
+"""Online payments and print mode (migrations 0025 and 0026; numbered 0022 and 0023 until 3 Dec, 0023 and 0024 until 4 Dec 2026), on a real database.
 
 The three promises: nothing prints unless it is paid (or needs no payment), one confirmation authorises once, and
 money goes back only when printing is impossible or a person decided."""

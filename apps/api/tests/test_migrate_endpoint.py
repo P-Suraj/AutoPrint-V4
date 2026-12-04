@@ -12,9 +12,9 @@ from dbtools import MIGRATIONS, build_database, drop_database
 
 def test_migrate_applies_pending_files_once_and_is_idempotent(tmp_path):
     # a database that has everything except the newest migration, as the live one did before it was applied.
-    # Newest is 0024 (online payments): take away something it adds so the migration has something to create.
+    # Newest is 0026 (online payments): take away something it adds so the migration has something to create.
     newest = MIGRATIONS[-1].stem
-    assert newest == "0024_online_payments", "update this test when a newer migration is added"
+    assert newest == "0026_online_payments", "update this test when a newer migration is added"
     name = "v4_mig_" + uuid.uuid4().hex[:8]
     url = build_database(name)
     c = psycopg2.connect(url); c.autocommit = True

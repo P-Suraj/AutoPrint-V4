@@ -55,7 +55,7 @@ def test_a_flood_of_many_file_orders_cannot_push_a_waiting_job_off_the_shop_scre
     assert set(jobs[0]) == {"job_id", "order_short_code", "document_name", "page_count", "copies", "color", "duplex", "page_range",
                             "amount_paise", "status", "created_at", "approval_expires_at", "attempt_count",
                             "order_files", "order_total_paise",                                    # 0020 added these two
-                            "payment_status", "refund_status", "payment_rail"}                                     # 0024 these two
+                            "payment_status", "refund_status", "payment_rail"}                                     # 0026 these two
 
 
 def test_queue_shows_every_open_state_and_only_a_day_of_finished_jobs(shop, db):
