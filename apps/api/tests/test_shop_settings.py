@@ -2,6 +2,9 @@
 files, each with its own settings, reaches the shop computer with the order's file count and total."""
 import copy
 
+import psycopg2
+import pytest
+
 import pdfs
 from sample_data import RULES
 from test_agent_api import Agent
@@ -76,3 +79,27 @@ def test_several_files_each_with_its_own_settings_reach_the_shop_as_one_order(cl
     assert sorted((j["document_name"], j["copies"], j["color"], j["duplex"]) for j in jobs) == [("notes.pdf", 2, False, True), ("poster.pdf", 1, True, False)]
     assert all(j["order_files"] == 2 and j["order_total_paise"] == 2720 for j in jobs)
     assert len({j["order_short_code"] for j in jobs}) == 1
+
+
+def test_upi_link_is_off_by_default_and_needs_a_valid_upi_id(client, shop, api_db_url, raw_db):
+    """0024 (H-33): the shop's UPI ID and the optional Pay link; off by default, never on without a UPI ID."""
+    key = key_for(api_db_url, shop.code)
+    now = client.get("/v1/shop/settings", headers=H(key)).json()
+    assert now["upi_id"] is None and now["upi_link_enabled"] is False
+    # switching on without a UPI ID, or a UPI ID that is not name@bank, changes nothing
+    assert err(client.post("/v1/shop/settings", headers=H(key), json={"upi_link_enabled": True})) == "invalid_request"
+    for bad in ("ravi", "ravi@", "@okaxis", "ravi prints@okaxis", "ravi@ok axis", "ravi@1bank"):
+        assert err(client.post("/v1/shop/settings", headers=H(key), json={"upi_id": bad})) == "invalid_request", bad
+    assert client.get("/v1/shop/settings", headers=H(key)).json()["upi_id"] is None
+    # saved trimmed and in lower case; the link only on when asked
+    r = client.post("/v1/shop/settings", headers=H(key), json={"upi_id": "  Ravi.Prints@OKAXIS "}).json()
+    assert (r["upi_id"], r["upi_link_enabled"]) == ("ravi.prints@okaxis", False)
+    r = client.post("/v1/shop/settings", headers=H(key), json={"upi_link_enabled": True}).json()
+    assert (r["upi_id"], r["upi_link_enabled"]) == ("ravi.prints@okaxis", True)
+    # other settings leave it alone; removing the UPI ID switches the link off
+    assert client.post("/v1/shop/settings", headers=H(key), json={"shop_name": "Ravi Prints"}).json()["upi_link_enabled"] is True
+    r = client.post("/v1/shop/settings", headers=H(key), json={"upi_id": ""}).json()
+    assert (r["upi_id"], r["upi_link_enabled"]) == (None, False)
+    # the database refuses the link on without an ID even if the API were bypassed
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        raw_db.run("UPDATE ap.shops SET upi_link_enabled = true WHERE id = %s", (shop.id,))

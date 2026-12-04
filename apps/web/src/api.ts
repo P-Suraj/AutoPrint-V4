@@ -59,6 +59,7 @@ export const api = {
     call(() => client.POST("/v1/orders/{order_id}/cancel", { params: { path: { order_id: orderId }, header: { "x-order-secret": secret } } })),
   getOrder: (orderId: string, secret: string) =>
     call(() => client.GET("/v1/orders/{order_id}", { params: { path: { order_id: orderId }, header: { "x-order-secret": secret } } })),
+  payInfo: (orderId: string) => call(() => client.GET("/v1/pay/{order_id}", { params: { path: { order_id: orderId } } })),
 };
 
 /**

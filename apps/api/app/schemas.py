@@ -254,14 +254,30 @@ class ShopSettings(Strict):
     rate_card_version: Optional[int] = Field(default=None, description="Null when the shop has no price list yet")
     bw: Optional[RateTable] = None
     color: Optional[RateTable] = None
+    upi_id: Optional[str] = Field(default=None, description="The shop's UPI ID (name@bank), or null")
+    upi_link_enabled: bool = Field(default=False, description="WhatsApp customers also get an optional Pay link to upi_id")
 
 
 class ShopSettingsUpdate(Strict):
-    """Every field is optional: what is left out stays as it is. Prices are sent as both tables together."""
+    """Every field is optional: what is left out stays as it is. Prices are sent as both tables together.
+    upi_id "" removes the UPI ID (and switches the link off)."""
     shop_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     color_enabled: Optional[bool] = None
     bw: Optional[RateTable] = None
     color: Optional[RateTable] = None
+    upi_id: Optional[str] = Field(default=None, max_length=320)
+    upi_link_enabled: Optional[bool] = None
+
+
+class PayInfo(Strict):
+    """The optional "Pay ₹X" page of one sent order (H-33). upi_id, total_paise and upi_uri are null when the shop
+    takes payment at the counter only, or the order is closed (open false)."""
+    shop_name: str
+    pickup_code: str
+    open: bool
+    upi_id: Optional[str] = None
+    total_paise: Optional[int] = None
+    upi_uri: Optional[str] = Field(default=None, description="upi://pay link with payee, amount and the pickup code as note")
 
 
 class ShopPairLookup(Strict):

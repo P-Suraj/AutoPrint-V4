@@ -15,6 +15,7 @@ import re
 import secrets
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Optional
 from uuid import UUID, uuid4
@@ -32,6 +33,8 @@ from app import report as reports
 from app.db import Database, InvalidText, PoolBusy, check_text, sha256_hex
 from app.email_auth import EmailAuth, EmailAuthError, make_email_auth
 from app import intake as ik
+from app import upi
+from app.upi import UPI_ID_RE
 from app.errors import CATALOG, SQL_RESULT_MAP, SQL_SUCCESS
 from app.pdf_validation import PdfRejected, validate_pdf
 from app.pricing import PricingError, price_job, validate_rules
@@ -123,7 +126,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         email_auth = email_auth or make_email_auth(settings.supabase_url, settings.supabase_publishable_key)
         waker = waker or Waker(settings.supabase_url, settings.supabase_secret_key, settings.supabase_publishable_key,
                                settings.limiter_secret)
-        intake = ik.Intake(db, storage, waker, settings.limiter_secret, settings.max_upload_bytes)
+        intake = ik.Intake(db, storage, waker, settings.limiter_secret, settings.max_upload_bytes,
+                           pay_base_url=settings.web_base_url)
         if settings.whatsapp_enabled:
             media = ik.WhatsAppMedia(settings.whatsapp_access_token, transport=intake_transport)
             replier = ik.WhatsAppSender(settings.whatsapp_access_token, transport=intake_transport)
@@ -631,7 +635,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         return s.ShopSettings(shop_code=res["shop_code"], shop_name=res["shop_name"], color_enabled=res["color_enabled"],
                               rate_card_version=res.get("rate_card_version") if rules else None,
                               bw=s.RateTable(**rules["bw"]) if rules else None,
-                              color=s.RateTable(**rules["color"]) if rules else None)
+                              color=s.RateTable(**rules["color"]) if rules else None,
+                              upi_id=res.get("upi_id"), upi_link_enabled=bool(res.get("upi_link_enabled")))
 
     @shop.get("/settings", response_model=s.ShopSettings, operation_id="shopSettings")
     def shop_settings(x_shop_key: str = Header(...)):
@@ -654,6 +659,11 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 validate_rules(rules)
             except PricingError:
                 raise ApiException("invalid_items") from None
+        if body.upi_id is not None or body.upi_link_enabled is not None:
+            upi_id = None if body.upi_id is None else body.upi_id.strip().lower()
+            if upi_id and not UPI_ID_RE.fullmatch(upi_id):
+                raise ApiException("invalid_request")
+            check(db.call("shop_upi_update", sha256_hex(x_shop_key), upi_id, body.upi_link_enabled))
         return shop_settings_view(check(db.call("shop_settings_update", sha256_hex(x_shop_key), name, body.color_enabled, rules)))
 
     @shop.get("/pair/{pair_code}", response_model=s.ShopPairLookup, operation_id="shopPairLookup")
@@ -693,6 +703,23 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             if len(body) > cap:
                 return None
         return bytes(body)
+
+    @app.get("/v1/pay/{order_id}", response_model=s.PayInfo, operation_id="payInfo", responses=ERR, tags=["customer"])
+    def pay_info(order_id: str, request: Request, response: Response):
+        """What the optional "Pay ₹X" page shows (H-33): the shop, the pickup code and, only while the shop has its
+        UPI link switched on and the order is open, its UPI ID, the price and the upi:// link. Nothing is recorded."""
+        limit(request, "pay-page", 60, 600)
+        try:
+            oid = str(uuid.UUID(order_id))
+        except ValueError:
+            raise ApiException("order_not_found") from None
+        res = check(db.call("order_pay_info", oid))
+        response.headers["Cache-Control"] = "no-store"
+        upi_id, total = res.get("upi_id"), res.get("total_paise")
+        show = bool(res["open"] and upi_id and total)
+        return s.PayInfo(shop_name=res["shop_name"], pickup_code=res["pickup_code"], open=res["open"],
+                         upi_id=upi_id if show else None, total_paise=total if show else None,
+                         upi_uri=upi.pay_uri(upi_id, res["shop_name"], total, res["pickup_code"]) if show else None)
 
     @app.get("/v1/intake/whatsapp", include_in_schema=False)
     def whatsapp_verify(request: Request):

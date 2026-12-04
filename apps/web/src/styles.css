@@ -325,3 +325,13 @@ main.desk h1 { font-size: 2.1rem; }
   .poster-qrs { grid-template-columns: 1fr 1fr; gap: 0; }
   .poster-wa { border-left: 1px solid #ccc; border-top: 0; padding-top: 0; }
 }
+
+/* the optional UPI pay page (H-33) */
+.pay-card { justify-items: stretch; text-align: center; }
+.pay-card h2 { font-size: 1.15rem; }
+.pay-button { text-align: center; padding: 14px; font-weight: 600; }
+.pay-id { display: grid; gap: 6px; justify-items: center; }
+.pay-upi { font-size: 1.1rem; word-break: break-all; user-select: all; }
+.pay-qr { margin: 0; display: grid; gap: 8px; justify-items: center; }
+.pay-qr img { width: 240px; height: 240px; image-rendering: pixelated; }
+.pay-qr-shape { width: 240px; height: 240px; justify-self: center; }

@@ -368,6 +368,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pay/{order_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pay Info
+         * @description What the optional "Pay ₹X" page shows (H-33): the shop, the pickup code and, only while the shop has its
+         *     UPI link switched on and the order is open, its UPI ID, the price and the upi:// link. Nothing is recorded.
+         */
+        get: operations["payInfo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/shop/devices": {
         parameters: {
             query?: never;
@@ -973,6 +994,28 @@ export interface components {
             pair_code: string;
         };
         /**
+         * PayInfo
+         * @description The optional "Pay ₹X" page of one sent order (H-33). upi_id, total_paise and upi_uri are null when the shop
+         *     takes payment at the counter only, or the order is closed (open false).
+         */
+        PayInfo: {
+            /** Open */
+            open: boolean;
+            /** Pickup Code */
+            pickup_code: string;
+            /** Shop Name */
+            shop_name: string;
+            /** Total Paise */
+            total_paise?: number | null;
+            /** Upi Id */
+            upi_id?: string | null;
+            /**
+             * Upi Uri
+             * @description upi://pay link with payee, amount and the pickup code as note
+             */
+            upi_uri?: string | null;
+        };
+        /**
          * PaymentMode
          * @enum {string}
          */
@@ -1218,10 +1261,22 @@ export interface components {
             shop_code: string;
             /** Shop Name */
             shop_name: string;
+            /**
+             * Upi Id
+             * @description The shop's UPI ID (name@bank), or null
+             */
+            upi_id?: string | null;
+            /**
+             * Upi Link Enabled
+             * @description WhatsApp customers also get an optional Pay link to upi_id
+             * @default false
+             */
+            upi_link_enabled: boolean;
         };
         /**
          * ShopSettingsUpdate
          * @description Every field is optional: what is left out stays as it is. Prices are sent as both tables together.
+         *     upi_id "" removes the UPI ID (and switches the link off).
          */
         ShopSettingsUpdate: {
             bw?: components["schemas"]["RateTable"] | null;
@@ -1230,6 +1285,10 @@ export interface components {
             color_enabled?: boolean | null;
             /** Shop Name */
             shop_name?: string | null;
+            /** Upi Id */
+            upi_id?: string | null;
+            /** Upi Link Enabled */
+            upi_link_enabled?: boolean | null;
         };
         /** ShopSignedIn */
         ShopSignedIn: {
@@ -3789,6 +3848,136 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SubmitOrderResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Upgrade Required */
+            426: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    payInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayInfo"];
                 };
             };
             /** @description Bad Request */
