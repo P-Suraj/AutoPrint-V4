@@ -30,7 +30,9 @@ if ($TokenOnly) {
     $out = foreach ($line in $lines) { if ($line -like "AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN=*") { $hit = $true; "AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN=$token" } else { $line } }
     if (-not $hit) { $out = @($out) + "AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN=$token" }
     [IO.File]::WriteAllLines($envPath, $out, (New-Object Text.UTF8Encoding($false)))
-    Write-Host "Done. Only the access token was replaced. Restart scripts\whatsapp_local.py; the Callback URL in Meta must be updated as usual."
+    Write-Host "Done. Only the access token was replaced in .env; nothing changes in Meta (same verify token, same Callback URL)."
+    Write-Host "Live site: run scripts\set_vercel_env.py --keep-maintenance-token, redeploy, then scripts\ap_remote.py status should say 'access token OK'."
+    Write-Host "Local runner (testing only): restart scripts\whatsapp_local.py."
     exit 0
 }
 

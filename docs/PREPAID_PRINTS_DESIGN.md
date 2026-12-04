@@ -161,3 +161,5 @@ If Razorpay refuses Route at phase 0, phases 2 to 4 switch to option B (FinFlow 
 - WhatsApp Payments API India: https://developers.facebook.com/docs/whatsapp/cloud-api/payments-api/payments-in , .../payments-in/pg , .../payments-in/upi-intent
 - RBI Payment Aggregator Directions 2025: https://rbi.org.in/Scripts/BS_ViewMasDirections.aspx?id=12896
 - PhonePe on deep-link risk blocks (vendor claim): https://business.phonepe.com/upi-intent-flow
+
+**Founder decision H-31 (4 Dec 2026):** paying online is optional; the unpaid path (pay at the counter) always stays, on the website and on WhatsApp.
