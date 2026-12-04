@@ -75,7 +75,7 @@ AutoPrint replies on WhatsApp. Supersedes "no reply" for WhatsApp channels only 
 | PDF, no shop | "Got your PDF. Which shop? Send the code from the poster (like ABC123)." | held; the code turns each held file into a draft and sends its summary |
 | Not a PDF (photo, Word, audio...) | "We can only print PDF files. Please send your file as a PDF." | - |
 | Unreadable or locked PDF, too large | Reason in one line, ask to send another PDF | - |
-| Confirm | "Sent to *Shop*. Your code is *K2D6*: show it at the counter. Pay at the counter." | job created (awaiting shop approval) |
+| Confirm | "Sent to *Shop*. Your code is *K2D6*: show it and pay at the counter." | job created (awaiting shop approval) |
 | Confirm again (or on a confirmed draft) | "Already sent to *Shop*. Your code is *K2D6*." | no new job |
 | Change | "Type your settings, for example: 2 copies colour both sides pages 1-5" | draft changing |
 | Text while a draft is changing | "Here is what we understood: ..." + buttons | draft pending again |

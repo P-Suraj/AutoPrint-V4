@@ -163,3 +163,27 @@ If Razorpay refuses Route at phase 0, phases 2 to 4 switch to option B (FinFlow 
 - PhonePe on deep-link risk blocks (vendor claim): https://business.phonepe.com/upi-intent-flow
 
 **Founder decision H-31 (4 Dec 2026):** paying online is optional; the unpaid path (pay at the counter) always stays, on the website and on WhatsApp.
+
+## Appendix: email to Razorpay about Route (draft, 4 Dec 2026; not sent)
+
+Send from the founder's own address to Razorpay sales/support (address to be chosen by the founder from razorpay.com/contact). Payments are optional for customers (H-31); this only asks whether Route is open to AutoPrint at all.
+
+> **Subject:** Razorpay Route for a new platform with no turnover yet (self-declaration?)
+>
+> Hello Razorpay team,
+>
+> I am building AutoPrint, a service for small print shops near colleges in India. A student sends a PDF from the website or WhatsApp, the shop approves it and it prints on the shop's own printer. Today the student pays at the counter. Many shopkeepers have asked for orders that arrive already paid, so I would like to add optional online payment, with the money going to each shop.
+>
+> The plan is Payment Links + Route under one AutoPrint account: each shop is a linked account (small shops, mostly sole proprietors with a bank account or UPI), the payment is transferred to the shop when the job prints and held until then, and a rejected or failed job is refunded to the student. Typical payment: ₹2 to ₹100.
+>
+> AutoPrint is new: it is not yet a registered company (I would start as an individual or sole proprietor), has no GST registration and has zero turnover so far.
+>
+> 1. Can a new, unregistered platform with zero turnover use Route? If the RBI payment-aggregator rules apply, is a self-declaration accepted at this stage, and what documents do you need from me and from each shop?
+> 2. When a payment is refunded (full refund before the transfer), is the gateway fee (and GST on it) kept by Razorpay, or returned? Is there a fee for reversing or holding a transfer?
+> 3. Can transfers be held until we release them (for example, for up to 2 days), and how quickly can a new shop's linked account start receiving money?
+> 4. Is there anything in this flow you would do differently for a marketplace of this size?
+>
+> Thank you,
+> [Your name]
+> AutoPrint, https://autoprint-v4.vercel.app
+> [Your phone number]
