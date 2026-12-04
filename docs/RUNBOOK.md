@@ -70,6 +70,8 @@ Both commands are tested locally against a scratch database (7 Oct 2026). **Not 
   3. Open the dashboard and press the button once to see that the download starts.
   The repository is public, so anyone with the link can download the installer; it holds no secrets (a shop is connected afterwards with the code on the dashboard).
 
+- **Optional UPI pay link (H-33, migration 0024; built 4 Dec 2026, NOT live):** in "Prices and shop details" the shopkeeper enters the shop's UPI ID (name@bank) and chooses "Also send a UPI pay link". After a WhatsApp Confirm the customer then also gets "Or pay ₹X now by UPI: <link>"; the link opens a page on our site whose button opens their UPI app with the shop's UPI ID, the price and "AutoPrint <pickup code>" as the note. Nothing is checked or recorded: the shopkeeper sees the money in their own UPI app and matches the pickup code; the job never waits for it. Off by default; removing the UPI ID switches it off. Advise shops to use a **merchant / business UPI ID** (from a business UPI app): some UPI apps limit or warn on link payments with an amount to a personal UPI ID (**unverified**; test with the shop's real ID first).
+
 ## 10. Orders from WhatsApp or another service (intake; H-24, built 3 Dec 2026, not live yet)
 
 Design: `docs/INTAKE_DESIGN.md`. Founder setup: `docs/pilot/WHATSAPP_SETUP.md`. AutoPrint never sends WhatsApp messages.

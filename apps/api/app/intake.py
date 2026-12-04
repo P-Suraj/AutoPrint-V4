@@ -54,6 +54,7 @@ import psycopg2.extras
 from app.db import Database, PoolBusy, check_text, sha256_hex
 from app.pdf_validation import PdfRejected, validate_pdf
 from app.pricing import MAX_COPIES, PricingError, format_rupees, price_job, validate_rules
+from app import upi
 
 log = logging.getLogger("autoprint.intake")
 # httpx logs every request's full URL at INFO. The media URL is a signed link: keep it out of the logs even if a host
@@ -81,6 +82,7 @@ TEXT_SEND_PDF = "Send your PDF to print at *{shop}*."
 TEXT_HELD = "Got your PDF. Which shop? Send the code from the poster (like ABC123)."
 TEXT_NOT_PDF = "We can only print PDF files. Please send your file as a PDF."
 TEXT_SENT = "Sent to *{shop}*. Your code is *{code}*: show it and pay at the counter."
+TEXT_PAY_LINK = "Or pay {amount} now by UPI: {link}"      # only when the shop switched the UPI link on (H-33)
 TEXT_ALREADY = "Already sent to *{shop}*. Your code is *{code}*."
 TEXT_CHANGE = "Type your settings, for example: 2 copies colour both sides pages 1-5"
 TEXT_UNDERSTOOD = "Here is what we understood:"
@@ -652,8 +654,9 @@ def draft_summary(shop_name: str, file_name: Optional[str], page_count: int, ite
 
 
 class Intake:
-    def __init__(self, db: Database, storage, waker, limiter_secret: str, max_upload_bytes: int):
+    def __init__(self, db: Database, storage, waker, limiter_secret: str, max_upload_bytes: int, pay_base_url: str = ""):
         self.db, self.storage, self.waker = db, storage, waker
+        self.pay_base_url = pay_base_url
         self.secret = limiter_secret
         self.max_bytes = max_upload_bytes
 
@@ -1011,7 +1014,7 @@ class Intake:
             cur.execute("UPDATE ap.intake_drafts SET order_id = %s WHERE id = %s", (order_id, draft_id))
             cur.execute("UPDATE ap.intake_messages SET result = 'accepted', order_id = %s WHERE channel_id = %s AND message_id = %s",
                         (order_id, channel_id, mid))
-            return code, shop_row[3], res["short_code"]
+            return code, shop_row[3], res["short_code"], str(order_id), total
 
         try:
             out = self.db.transaction(work)
@@ -1022,7 +1025,24 @@ class Intake:
             return [self._state_reply(channel_id, sender, draft_id)]
         self.waker.send(out[0])
         log.info("intake whatsapp confirmed")
-        return [Reply(TEXT_SENT.format(shop=out[1], code=out[2]))]
+        text = TEXT_SENT.format(shop=out[1], code=out[2])
+        pay = self._pay_line(out[0], out[3], out[4])
+        return [Reply(f"{text}\n{pay}" if pay else text)]
+
+    def _pay_line(self, shop_code: str, order_id: str, total_paise: int) -> Optional[str]:
+        """The optional "Or pay ₹X now by UPI" line (H-33), only when the shop switched it on. Read after the order is
+        committed and never allowed to fail the reply: on any error (e.g. a database without 0024) the customer gets
+        the plain pay-at-the-counter reply."""
+        if not self.pay_base_url or total_paise <= 0:
+            return None
+        try:
+            row = self.db.one("SELECT upi_link_enabled AND upi_id IS NOT NULL FROM ap.shops WHERE code = %s", (shop_code,))
+        except Exception as exc:
+            log.warning("intake pay link skipped: %s", type(exc).__name__)
+            return None
+        if not row or not row[0]:
+            return None
+        return TEXT_PAY_LINK.format(amount=format_rupees(total_paise), link=upi.pay_link(self.pay_base_url, order_id))
 
     def _change(self, channel_id: str, sender: str, draft_id: str) -> list[Reply]:
         row = self.db.one("UPDATE ap.intake_drafts SET state = 'changing', prompt_at = now(), "

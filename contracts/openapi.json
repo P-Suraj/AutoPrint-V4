@@ -1529,6 +1529,24 @@
           "shop_name": {
             "title": "Shop Name",
             "type": "string"
+          },
+          "upi_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The shop's UPI ID (name@bank), or null",
+            "title": "Upi Id"
+          },
+          "upi_link_enabled": {
+            "default": false,
+            "description": "WhatsApp customers also get an optional Pay link to upi_id",
+            "title": "Upi Link Enabled",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1541,7 +1559,7 @@
       },
       "ShopSettingsUpdate": {
         "additionalProperties": false,
-        "description": "Every field is optional: what is left out stays as it is. Prices are sent as both tables together.",
+        "description": "Every field is optional: what is left out stays as it is. Prices are sent as both tables together.\nupi_id \"\" removes the UPI ID (and switches the link off).",
         "properties": {
           "bw": {
             "anyOf": [
@@ -1586,6 +1604,29 @@
               }
             ],
             "title": "Shop Name"
+          },
+          "upi_id": {
+            "anyOf": [
+              {
+                "maxLength": 320,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upi Id"
+          },
+          "upi_link_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upi Link Enabled"
           }
         },
         "title": "ShopSettingsUpdate",

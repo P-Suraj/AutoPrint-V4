@@ -312,6 +312,9 @@ function Dashboard({ shopKey: key, onSignOut }: { shopKey: string; onSignOut: ()
   );
 }
 
+// name@bank, the same rule as the API and the database (0024)
+const UPI_ID = /^[a-z0-9][a-z0-9._-]{1,255}@[a-z][a-z0-9]{1,63}$/;
+
 // What the shopkeeper decides: the shop's name, whether it prints in colour, and its prices. It loads by itself and
 // fails by itself: if this panel cannot load, the rest of the dashboard still works.
 function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSaved: (name: string) => void; onExpired: () => void }) {
@@ -319,6 +322,8 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
   const [attempt, setAttempt] = useState(0);
   const [name, setName] = useState("");
   const [colour, setColour] = useState(true);
+  const [upiId, setUpiId] = useState("");
+  const [upiLink, setUpiLink] = useState(false);
   const [form, setForm] = useState<PriceForm>(emptyForm);
   const [hasPrices, setHasPrices] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -327,6 +332,7 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
 
   const show = useCallback((s: Schemas["ShopSettings"]) => {
     setName(s.shop_name); setColour(s.color_enabled);
+    setUpiId(s.upi_id ?? ""); setUpiLink(s.upi_link_enabled);
     setHasPrices(!!(s.bw && s.color));
     setForm(s.bw && s.color ? tablesToForm(s.bw, s.color) : emptyForm());
   }, []);
@@ -350,13 +356,18 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
     if (shopName.length < 1 || shopName.length > 80) { setError("Enter your shop's name (up to 80 characters)."); return; }
     const tables = formToTables(form, colour);
     if (!tables.ok) { setError(tables.error); return; }
+    const upi = upiId.trim().toLowerCase();
+    if (upi && !UPI_ID.test(upi)) { setError("Enter your UPI ID like name@bank, as your UPI app shows it."); return; }
+    if (upiLink && !upi) { setError("Enter your UPI ID to switch on the pay link."); return; }
     setError(null); setSaved(false); setBusy(true);
     try {
-      const s = await shopApi.saveSettings(shopKey, { shop_name: shopName, color_enabled: colour, bw: tables.bw, color: tables.color });
+      const s = await shopApi.saveSettings(shopKey, { shop_name: shopName, color_enabled: colour, bw: tables.bw, color: tables.color,
+                                                         upi_id: upi, upi_link_enabled: upiLink && !!upi });
       show(s); onSaved(s.shop_name); setSaved(true);
     } catch (e) {
       if (e instanceof ApiError && e.code === "unauthorized") onExpired();
-      else setError(e instanceof ApiError && e.code === "invalid_items" ? "These prices could not be saved. Check each price and try again." : msg(e));
+      else setError(e instanceof ApiError && e.code === "invalid_items" ? "These prices could not be saved. Check each price and try again."
+        : e instanceof ApiError && e.code === "invalid_request" ? "Check your UPI ID (like name@bank) and try again." : msg(e));
     } finally { setBusy(false); }
   }
 
@@ -382,6 +393,21 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
               <Segmented label="Colour printing" value={colour ? "on" : "off"} onChange={(v) => { touched(); setColour(v === "on"); }}
                          options={[{ value: "on", label: "We print in colour" }, { value: "off", label: "Black & white only" }]} />
               <span className="field-note">{colour ? "Customers can choose colour or black & white." : "Customers are told you print in black & white only, and cannot choose colour."}</span>
+            </div>
+          </div>
+
+          <div className="settings-top">
+            <label className="field">
+              <span className="field-label">UPI ID <small>Optional. Where WhatsApp customers can pay you directly.</small></span>
+              <input type="text" value={upiId} maxLength={320} placeholder="name@bank" autoComplete="off" autoCapitalize="none" spellCheck={false}
+                     onChange={(e) => { touched(); setUpiId(e.target.value); }} />
+            </label>
+            <div className="field">
+              <Segmented label="Pay link on WhatsApp" value={upiLink ? "on" : "off"} onChange={(v) => { touched(); setUpiLink(v === "on"); }}
+                         options={[{ value: "off", label: "Pay at the counter" }, { value: "on", label: "Also send a UPI pay link" }]} />
+              <span className="field-note">{upiLink
+                ? "After a customer confirms on WhatsApp, they also get a link to pay you the price by UPI, with their pickup code in the note. Paying that way is optional; AutoPrint does not check it, so look in your UPI app."
+                : "Customers pay at the counter."}</span>
             </div>
           </div>
 

@@ -84,6 +84,7 @@ SQL_RESULT_MAP: dict[str, str] = {
     "document_not_pending": "document_not_pending",
     "document_not_ready": "document_not_ready",
     "invalid_items": "invalid_items",
+    "invalid_request": "invalid_request",            # 0024: a UPI ID that is not name@bank, or the link on without one
     "quote_not_found": "quote_not_found",
     "no_rate_card": "no_rate_card",
     "try_again": "try_again",

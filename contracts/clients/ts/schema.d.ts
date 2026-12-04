@@ -1218,10 +1218,22 @@ export interface components {
             shop_code: string;
             /** Shop Name */
             shop_name: string;
+            /**
+             * Upi Id
+             * @description The shop's UPI ID (name@bank), or null
+             */
+            upi_id?: string | null;
+            /**
+             * Upi Link Enabled
+             * @description WhatsApp customers also get an optional Pay link to upi_id
+             * @default false
+             */
+            upi_link_enabled: boolean;
         };
         /**
          * ShopSettingsUpdate
          * @description Every field is optional: what is left out stays as it is. Prices are sent as both tables together.
+         *     upi_id "" removes the UPI ID (and switches the link off).
          */
         ShopSettingsUpdate: {
             bw?: components["schemas"]["RateTable"] | null;
@@ -1230,6 +1242,10 @@ export interface components {
             color_enabled?: boolean | null;
             /** Shop Name */
             shop_name?: string | null;
+            /** Upi Id */
+            upi_id?: string | null;
+            /** Upi Link Enabled */
+            upi_link_enabled?: boolean | null;
         };
         /** ShopSignedIn */
         ShopSignedIn: {

@@ -1335,3 +1335,41 @@ def test_token_check_tests_sending_with_an_undeliverable_message():
     assert _sender(refuse(100, msg="Invalid parameter")).check("123456") == {"token": "ok"}
     assert _sender(refuse(131009, msg="Parameter value is not valid")).check("123456") == {"token": "ok"}
     assert _sender(refuse(1, status=500)).check("123456")["token"] == "error"
+
+
+def test_confirm_adds_the_optional_upi_pay_link_only_when_the_shop_switched_it_on(wa, routed, graph, raw_db, shop):
+    """H-33: after Confirm, a shop with its UPI link on adds 'Or pay ₹X now by UPI: <link>'; the job does not wait."""
+    raw_db.run("UPDATE ap.shops SET upi_id = 'test.shop@okaxis', upi_link_enabled = true WHERE id = %s", (shop.id,))
+    _send_pdf(wa, routed, graph, "5101", caption=f"{shop.code} 2 copies both sides")
+    [did] = _draft_ids(raw_db, routed)
+    assert send(wa, notification(routed["pnid"], tap_message("c", did))).status_code == 200
+    oid, code = raw_db.one("SELECT id, short_code FROM ap.orders WHERE shop_id = %s", (shop.id,))
+    assert said(graph)[-1] == (f"Sent to *Test Shop*. Your code is *{code}*: show it and pay at the counter.\n"
+                               f"Or pay ₹2.40 now by UPI: https://autoprint-v4.vercel.app/v1/pay/{oid}")
+    jobs = Agent(wa, shop, raw_db).poll().json()["jobs"]
+    assert len(jobs) == 1 and jobs[0]["status"] == "awaiting_approval"          # paying is not waited for
+
+    page = wa.get(f"/v1/pay/{oid}")
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    assert page.headers["cache-control"] == "no-store"
+    assert (f'href="upi://pay?pa=test.shop@okaxis&amp;pn=Test%20Shop&amp;am=2.40&amp;cu=INR&amp;tn=AutoPrint%20{code}"'
+            in page.text)
+    assert "Pay ₹2.40 to Test Shop" in page.text and "<script" not in page.text
+
+    # the shop switches the link off: the same link now says pay at the counter, with no UPI button
+    raw_db.run("UPDATE ap.shops SET upi_link_enabled = false WHERE id = %s", (shop.id,))
+    off = wa.get(f"/v1/pay/{oid}").text
+    assert "upi://" not in off and "Pay at the counter" in off and code in off
+    # a cancelled order shows no button either; unknown and malformed ids are 404
+    raw_db.run("UPDATE ap.shops SET upi_link_enabled = true WHERE id = %s", (shop.id,))
+    raw_db.run("UPDATE ap.orders SET status = 'cancelled' WHERE id = %s", (oid,))
+    assert "upi://" not in wa.get(f"/v1/pay/{oid}").text
+    assert wa.get(f"/v1/pay/{uuid.uuid4()}").status_code == 404
+    assert wa.get("/v1/pay/not-an-id").status_code == 404
+
+
+def test_upi_pay_uri_encodes_names_and_notes():
+    from app.upi import pay_uri
+    assert pay_uri("a.b@okaxis", "A & B Xerox", 650, "K2D6") == \
+        "upi://pay?pa=a.b@okaxis&pn=A%20%26%20B%20Xerox&am=6.50&cu=INR&tn=AutoPrint%20K2D6"
+    assert pay_uri("x@ybl", "Shop", 400, "PGSW").split("&am=")[1].startswith("4.00&")
