@@ -1315,3 +1315,23 @@ def test_token_check_reports_meta_code_without_the_token():
     assert out["token"] == "invalid" and out["code"] == "190/463"
     assert "t" * 40 not in json.dumps(out) and "1234567" not in out["message"]
     assert _sender(lambda r: httpx.Response(200, json={"id": "123456"})).check("123456") == {"token": "ok"}
+
+
+def test_token_check_tests_sending_with_an_undeliverable_message():
+    seen = []
+
+    def refuse(code, sub=None, status=400, msg="x"):
+        def handler(request):
+            seen.append((request.method, request.url.path, json.loads(request.content)["to"]))
+            err = {"code": code, "message": msg, **({"error_subcode": sub} if sub else {})}
+            return httpx.Response(status, json={"error": err})
+        return handler
+    out = _sender(refuse(10, msg="(#10) Viewer cannot access the provided Paid Message Account 2200677324218217")).check("123456")
+    assert out["token"] == "no_send_access" and out["code"] == "10" and "2200677324218217" not in out["message"]
+    assert seen[0] == ("POST", "/v21.0/123456/messages", "")
+    assert _sender(refuse(100, 33)).check("123456")["token"] == "no_send_access"
+    assert _sender(refuse(200, status=403)).check("123456")["token"] == "no_send_access"
+    # past the permission check, Meta refuses the empty recipient: sending works
+    assert _sender(refuse(100, msg="Invalid parameter")).check("123456") == {"token": "ok"}
+    assert _sender(refuse(131009, msg="Parameter value is not valid")).check("123456") == {"token": "ok"}
+    assert _sender(refuse(1, status=500)).check("123456")["token"] == "error"

@@ -92,7 +92,12 @@ def render_status(d: dict) -> str:
     w = d.get("whatsapp")
     if w:
         if w.get("token") == "ok":
-            out.append("WhatsApp: access token OK (Meta accepted it).")
+            out.append("WhatsApp: access token OK, replies can be sent (Meta checked a test send that cannot deliver).")
+        elif w.get("token") == "no_send_access":
+            out.append(f"WhatsApp: token works but CANNOT SEND replies: code {w.get('code', '-')} {w.get('message', '')}".rstrip())
+            out.append("    Meta Business Settings > Users > System users > the AutoPrint system user > Assign assets > "
+                       "WhatsApp accounts > the account with the number > Full control; then generate a NEW token, run "
+                       "scripts\\setup_whatsapp_env.ps1 -TokenOnly and scripts\\set_vercel_env.py, and redeploy.")
         else:
             out.append(f"WhatsApp: access token {w.get('token', '?').upper()}: code {w.get('code', '-')} {w.get('message', '')}".rstrip())
             out.append("    Make a new token (docs/pilot/WHATSAPP_SETUP.md, system user), then run "
