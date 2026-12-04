@@ -10,6 +10,7 @@ import "./styles.css";
 // first download: they load when someone opens /shop or a poster.
 const ShopDashboard = lazy(() => import("./pages/ShopDashboard"));
 const PosterPage = lazy(() => import("./pages/PosterPage"));
+const PayPage = lazy(() => import("./pages/PayPage"));          // the optional UPI pay link from WhatsApp (H-33)
 const waiting = <main aria-busy="true"><div className="skeleton head-shape" /><div className="skeleton drop-shape" /><p className="sr-only">Loading…</p></main>;
 
 createRoot(document.getElementById("root")!).render(
@@ -21,6 +22,7 @@ createRoot(document.getElementById("root")!).render(
         <Route path="/shop" element={<Suspense fallback={waiting}><ShopDashboard /></Suspense>} />
         <Route path="/poster/:shopCode" element={<Suspense fallback={waiting}><PosterPage /></Suspense>} />
         <Route path="/o/:orderId" element={<OrderPage />} />
+        <Route path="/pay/:orderId" element={<Suspense fallback={waiting}><PayPage /></Suspense>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

@@ -269,6 +269,17 @@ class ShopSettingsUpdate(Strict):
     upi_link_enabled: Optional[bool] = None
 
 
+class PayInfo(Strict):
+    """The optional "Pay ₹X" page of one sent order (H-33). upi_id, total_paise and upi_uri are null when the shop
+    takes payment at the counter only, or the order is closed (open false)."""
+    shop_name: str
+    pickup_code: str
+    open: bool
+    upi_id: Optional[str] = None
+    total_paise: Optional[int] = None
+    upi_uri: Optional[str] = Field(default=None, description="upi://pay link with payee, amount and the pickup code as note")
+
+
 class ShopPairLookup(Strict):
     display_name: str
     expired: bool

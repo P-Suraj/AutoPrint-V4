@@ -25,7 +25,7 @@ import psycopg2
 from fastapi import APIRouter, FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.concurrency import run_in_threadpool
 
 from app import schemas as s
@@ -704,21 +704,22 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 return None
         return bytes(body)
 
-    @app.get("/v1/pay/{order_id}", include_in_schema=False)
-    def pay_page(order_id: str, request: Request):
-        """The optional "Pay ₹X" page a WhatsApp customer gets after Confirm (H-33): a button that opens their UPI app
-        with the shop's UPI ID, the amount and the pickup code. Nothing is recorded; see app/upi.py."""
+    @app.get("/v1/pay/{order_id}", response_model=s.PayInfo, operation_id="payInfo", responses=ERR, tags=["customer"])
+    def pay_info(order_id: str, request: Request, response: Response):
+        """What the optional "Pay ₹X" page shows (H-33): the shop, the pickup code and, only while the shop has its
+        UPI link switched on and the order is open, its UPI ID, the price and the upi:// link. Nothing is recorded."""
         limit(request, "pay-page", 60, 600)
         try:
             oid = str(uuid.UUID(order_id))
         except ValueError:
-            oid = None
-        info = None
-        if oid:
-            res = db.call("order_pay_info", oid)
-            info = res if res.get("result") == "ok" else None
-        status, page = upi.pay_page(info)
-        return HTMLResponse(page, status_code=status, headers={"Cache-Control": "no-store"})
+            raise ApiException("order_not_found") from None
+        res = check(db.call("order_pay_info", oid))
+        response.headers["Cache-Control"] = "no-store"
+        upi_id, total = res.get("upi_id"), res.get("total_paise")
+        show = bool(res["open"] and upi_id and total)
+        return s.PayInfo(shop_name=res["shop_name"], pickup_code=res["pickup_code"], open=res["open"],
+                         upi_id=upi_id if show else None, total_paise=total if show else None,
+                         upi_uri=upi.pay_uri(upi_id, res["shop_name"], total, res["pickup_code"]) if show else None)
 
     @app.get("/v1/intake/whatsapp", include_in_schema=False)
     def whatsapp_verify(request: Request):

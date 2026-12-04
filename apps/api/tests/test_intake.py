@@ -1345,27 +1345,28 @@ def test_confirm_adds_the_optional_upi_pay_link_only_when_the_shop_switched_it_o
     assert send(wa, notification(routed["pnid"], tap_message("c", did))).status_code == 200
     oid, code = raw_db.one("SELECT id, short_code FROM ap.orders WHERE shop_id = %s", (shop.id,))
     assert said(graph)[-1] == (f"Sent to *Test Shop*. Your code is *{code}*: show it and pay at the counter.\n"
-                               f"Or pay ₹2.40 now by UPI: https://autoprint-v4.vercel.app/v1/pay/{oid}")
+                               f"Or pay ₹2.40 now by UPI: https://autoprint-v4.vercel.app/pay/{oid}")
     jobs = Agent(wa, shop, raw_db).poll().json()["jobs"]
     assert len(jobs) == 1 and jobs[0]["status"] == "awaiting_approval"          # paying is not waited for
 
     page = wa.get(f"/v1/pay/{oid}")
-    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
-    assert page.headers["cache-control"] == "no-store"
-    assert (f'href="upi://pay?pa=test.shop@okaxis&amp;pn=Test%20Shop&amp;am=2.40&amp;cu=INR&amp;tn=AutoPrint%20{code}"'
-            in page.text)
-    assert "Pay ₹2.40 to Test Shop" in page.text and "<script" not in page.text
+    assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+    assert page.json() == {"shop_name": "Test Shop", "pickup_code": code, "open": True, "upi_id": "test.shop@okaxis",
+                           "total_paise": 240,
+                           "upi_uri": f"upi://pay?pa=test.shop@okaxis&pn=Test%20Shop&am=2.40&cu=INR&tn=AutoPrint%20{code}"}
 
-    # the shop switches the link off: the same link now says pay at the counter, with no UPI button
+    # the shop switches the link off: the same link now says pay at the counter (no UPI details)
     raw_db.run("UPDATE ap.shops SET upi_link_enabled = false WHERE id = %s", (shop.id,))
-    off = wa.get(f"/v1/pay/{oid}").text
-    assert "upi://" not in off and "Pay at the counter" in off and code in off
-    # a cancelled order shows no button either; unknown and malformed ids are 404
+    off = wa.get(f"/v1/pay/{oid}").json()
+    assert off["open"] is True and (off["upi_id"], off["total_paise"], off["upi_uri"]) == (None, None, None)
+    # a cancelled order shows no UPI details either; unknown and malformed ids are order_not_found
     raw_db.run("UPDATE ap.shops SET upi_link_enabled = true WHERE id = %s", (shop.id,))
     raw_db.run("UPDATE ap.orders SET status = 'cancelled' WHERE id = %s", (oid,))
-    assert "upi://" not in wa.get(f"/v1/pay/{oid}").text
-    assert wa.get(f"/v1/pay/{uuid.uuid4()}").status_code == 404
-    assert wa.get("/v1/pay/not-an-id").status_code == 404
+    closed = wa.get(f"/v1/pay/{oid}").json()
+    assert closed["open"] is False and closed["upi_uri"] is None
+    for bad in (str(uuid.uuid4()), "not-an-id"):
+        r = wa.get(f"/v1/pay/{bad}")
+        assert r.status_code == 404 and r.json()["error"]["code"] == "order_not_found"
 
 
 def test_upi_pay_uri_encodes_names_and_notes():
