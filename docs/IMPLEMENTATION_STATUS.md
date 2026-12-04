@@ -677,3 +677,7 @@ Nothing measured; rankings come from reading the code. Being applied now (low ri
 - Final reply: "Sent to *{shop}*. Your code is *{code}*: show it at the counter. Pay at the counter." -> "Sent to *{shop}*. Your code is *{code}*: show it and pay at the counter." (`intake.TEXT_SENT`, test, `docs/INTAKE_DESIGN.md`). The summary line "Price: ₹4, pay at the counter" unchanged. Checked: `apps\api\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider apps/api/tests/test_intake.py` **137 passed** (local PostgreSQL started for it).
 - Setup guide: section 10 costs corrected (AutoPrint replies since H-26; free 1,000 replies a month is about 200-250 orders, estimate); new section 12, moving to the founder's own SIM number. Payments design: Razorpay Route email draft (not sent).
 - Cleanup advice given (not done, founder's call): see HANDOVER. Unverified: whether Business Settings' "Revoke tokens" revokes one token or all of a system user's tokens for the app.
+
+### 4 Dec 2026: final-reply wording deployed (H-32)
+- `main` f855de9 (merge; the only code change is `TEXT_SENT` -> "...: show it and pay at the counter."). `npx vercel ls autoprint-v4`: new deployment Ready; `/health/ready` 200; `ap_remote.py status`: "replies can be sent", "Nothing pending". Not seen on a phone.
+- Removing autoprint-bot from account 1117312587941074 cannot be done with its token (`GET /1117312587941074/assigned_users` -> code 100; the token has no `business_management` and cannot see that account); the founder does it in Business Settings.
