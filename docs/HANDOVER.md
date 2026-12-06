@@ -225,3 +225,8 @@ Founder said to do all pending steps. Tests green after one docstring fix; insta
 5. Founder: after a few days, read the new account's Usage page (Fluid Active CPU) and report it.
 
 **Paused by the founder, 16 Nov 2026, after the steps above were written.** Nothing has changed since: the live site still runs the old `main` build with the new account's environment variables; this branch is committed locally, not pushed; `dist\AutoPrintSetup-4.0.8.exe` is built, not installed; 0022 not applied live; no publishable key yet. Resume at step 1. Also on this PC: local PostgreSQL left running on port 55432 (stop: `"C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe" -D .localdb\data stop`); the untracked `apps/mobile/` folder in this checkout is the payments branch's app left behind by the branch switch, not part of this branch, do not commit it; the Realtime probe script lives only in the session's temp folder and is described in the status file.
+
+## 6 December 2026: real WhatsApp number phone test
+
+- The WhatsApp settings are now for number `916301941878`, Phone Number ID `1443600318844545`, WhatsApp account ID `2583481128808340`; the Meta test channel remains active for rollback.
+- Founder phone test passed: `TST001` -> one-page PDF -> Confirm -> pickup code `XD2H`. This verifies the real-number customer intake and confirmation flow on the founder's report/screenshot. Not checked in this work block: agent status, Meta app subscription, Vercel deployment readiness, generated shop/poster link, or a physical print.

@@ -700,3 +700,8 @@ Nothing measured; rankings come from reading the code. Being applied now (low ri
 ### 4 Dec 2026: UPI pay link tested live by the founder
 
 - Founder reported "upi worked" after testing with TST001 (taken on the founder's word). Not reported: phone, UPI app, whether a personal or merchant UPI ID was used, or whether the copy/QR fallback was tried. Those stay **not verified**.
+
+### 6 December 2026: real WhatsApp-number phone test (founder report)
+
+- The WhatsApp configuration is now using number `916301941878`, Phone Number ID `1443600318844545`, and WhatsApp account ID `2583481128808340`. The previous Meta test channel remains active for rollback.
+- Founder tested the new number from a phone: sent `TST001`, uploaded a one-page PDF, saw the shop and ₹2 black-and-white summary, tapped Confirm, and received pickup code `XD2H`. This proves the customer WhatsApp intake and confirmation flow on the real number. Recorded from the founder's screenshot/report; no agent-run status, Meta subscription, Vercel-ready, shop-page/poster-link, or physical-print verification was performed in this work block.
