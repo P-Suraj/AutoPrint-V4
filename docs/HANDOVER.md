@@ -228,5 +228,6 @@ Founder said to do all pending steps. Tests green after one docstring fix; insta
 
 ## 6 December 2026: real WhatsApp number phone test
 
+- Five active test shops were provisioned: `TST002`–`TST006` (`AutoPrint Test Shop 2`–`AutoPrint Test Shop 6`), each with an exact copy of TST001's pricing. At creation they had zero jobs and no connected computers; customer links are `/s/TST002`–`/s/TST006`. Private dashboard-link credentials were not generated or exposed.
 - The WhatsApp settings are now for number `916301941878`, Phone Number ID `1443600318844545`, WhatsApp account ID `2583481128808340`; the Meta test channel remains active for rollback.
 - Founder phone test passed: `TST001` -> one-page PDF -> Confirm -> pickup code `XD2H`. This verifies the real-number customer intake and confirmation flow on the founder's report/screenshot. Not checked in this work block: agent status, Meta app subscription, Vercel deployment readiness, generated shop/poster link, or a physical print.
