@@ -145,17 +145,47 @@ def start_tunnel(exe: str) -> tuple[subprocess.Popen, str | None]:
     return proc, (found[0] if found else None)
 
 
+def doh_ipv4(host: str) -> str | None:
+    """The tunnel name looked up with DNS over HTTPS (Cloudflare, then Google), the same method as
+    scripts/whatsapp_local.py: some networks' own DNS cannot see new trycloudflare names although the internet can.
+    Founder's OK, 8 Dec 2026: used ONLY for this PC's health check, never for anything else."""
+    for url, headers in (("https://cloudflare-dns.com/dns-query", {"accept": "application/dns-json"}),
+                         ("https://dns.google/resolve", {})):
+        try:
+            data = httpx.get(url, params={"name": host, "type": "A"}, headers=headers, timeout=8).json()
+            for a in data.get("Answer", []):
+                if a.get("type") == 1:
+                    return a["data"]
+        except (httpx.HTTPError, ValueError):
+            continue
+    return None
+
+
 def tunnel_state(public: str) -> str:
-    """'ok' only when /health/ready answers 200 through the public address; otherwise a short reason."""
+    """'ok' only when /health/ready really answers 200 through the public tunnel address; otherwise a short reason.
+    When this PC cannot look the name up, the address is found by DNS over HTTPS and the same request is sent to it
+    with curl --resolve (the real name kept for TLS): still a real 200 through the tunnel, or not ok."""
+    url = public + "/health/ready"
     try:
-        r = httpx.get(public + "/health/ready", timeout=10)
+        code = httpx.get(url, timeout=10).status_code
     except httpx.ConnectError as exc:
-        return "DNS failure" if ("getaddrinfo" in str(exc) or "resolve" in str(exc).lower()) else "cannot connect"
+        if not ("getaddrinfo" in str(exc) or "resolve" in str(exc).lower()):
+            return "cannot connect"
+        host = re.match(r"https://([^/]+)", public).group(1)
+        ip = doh_ipv4(host)
+        if not ip:
+            return "DNS failure (also through Cloudflare's lookup)"
+        curl = shutil.which("curl") or r"C:\Windows\System32\curl.exe"
+        res = subprocess.run([curl, "-s", "-o", os.devnull, "-w", "%{http_code}", "-m", "10", "--resolve", f"{host}:443:{ip}", url],
+                             capture_output=True, text=True)
+        code = int(res.stdout) if res.stdout.strip().isdigit() else 0
+        if code == 0:
+            return "cannot connect (name found through Cloudflare's lookup)"
     except httpx.HTTPError as exc:
         return type(exc).__name__
-    if r.status_code == 200:
+    if code == 200:
         return "ok"
-    return "HTTP 530 (Cloudflare error 1033)" if r.status_code == 530 else f"HTTP {r.status_code}"
+    return "HTTP 530 (Cloudflare error 1033)" if code == 530 else f"HTTP {code}"
 
 
 # ---------------------------------------------------------------- watching the throwaway database
