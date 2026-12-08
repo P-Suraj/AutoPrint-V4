@@ -2,7 +2,10 @@
 
 Written so work can resume in a new session with no memory of this one. Read this first, then `docs/IMPLEMENTATION_STATUS.md` (detail and evidence), `docs/DECISIONS.md` (what is frozen), `docs/RUNBOOK.md` (operating a shop).
 
-## 0. CURRENT STATE (read this first; updated 4 Dec 2026)
+## 0. CURRENT STATE (read this first; updated 8 Dec 2026)
+
+- **8 Dec: Android app 1.0.0 ready to build** on `wip/2026-12-08-mobile-app` (local, not pushed): `apps/mobile`, talks to the live site, no server change. Founder steps in order: `docs/MOBILE_APP_RELEASE.md` section 2 (approve + deploy the privacy page section; check Play account type; `npx eas-cli build --profile preview` and try on a phone; production `.aab`; Play Console). Never yet run on a phone.
+- **Queued next (founder, 8 Dec):** Razorpay prepaid orders, TEST MODE only, per the founder's 8 Dec brief (keys in `.env` as RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET; no Route; no deploy). Start from `docs/PREPAID_PRINTS_DESIGN.md`.
 
 - **Live** (`https://autoprint-v4.vercel.app`, `main` d879c60, 4 Dec 2026): website, WhatsApp ordering Phase 1 (H-24..H-30, G-45..G-48), migrations 0001-0023, `privacy.html`; routed WhatsApp channel `a5d2102d-...` for the Meta test number. Vercel Hobby, Supabase free. GitHub Actions off. The local runner is no longer needed (founder, H-30).
 - **WhatsApp LIVE and proven (4 Dec, 11:37 IST):** first WhatsApp-to-paper print, pickup code PGSW, on the Meta test number (status file). autoprint-bot must hold the account that OWNS the number (2200677324218217 for the test number).
