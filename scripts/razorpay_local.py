@@ -4,9 +4,12 @@ reachable by Razorpay's webhooks through a free Cloudflare quick tunnel. Never t
   PY scripts\\razorpay_local.py            (serve) build the throwaway database, start the API and the tunnel, check the
                                           tunnel, print the webhook URL and events, then keep watching. Ctrl+C stops
                                           everything and drops the database.
-  PY scripts\\razorpay_local.py order      (second window) a 1-page order at test shop TST001; prints the pay link
-  PY scripts\\razorpay_local.py status     what the database and the shop's computer see for that order
-  PY scripts\\razorpay_local.py reject     the shop rejects the job (as the shop app would); the refund is sent
+  The customer side is the local website, started too: http://127.0.0.1:5173/s/TST001 -> send a PDF -> Pay. After
+  paying, Razorpay sends the browser back to that order's page on the local website.
+  PY scripts\\razorpay_local.py status     the newest order: what the database and the shop's computer see
+  PY scripts\\razorpay_local.py reject     the shop rejects the newest order's job (as the shop app would); refund sent
+  PY scripts\\razorpay_local.py order      (no website) a 1-page order made here; the website cannot show it after
+                                          paying, because only the browser that made an order holds its secret
 
 (PY = apps\\api\\.venv\\Scripts\\python.exe)
 
@@ -38,6 +41,9 @@ sys.path.insert(0, str(ROOT / "apps" / "api"))
 
 PORT = int(os.environ.get("AP_RZP_PORT", "8788"))
 BASE = f"http://127.0.0.1:{PORT}"
+WEB_PORT = int(os.environ.get("AP_RZP_WEB_PORT", "5173"))
+WEB = f"http://127.0.0.1:{WEB_PORT}"        # the local website; Razorpay sends the customer back to its order page
+NPX = shutil.which("npx") or "npx"
 SHOP = "TST001"
 RULES = {"bw": {"simplex": [{"from_sides": 1, "to_sides": None, "paise_per_side": 200}],
                 "duplex": [{"from_sides": 1, "to_sides": None, "paise_per_side": 150}]},
@@ -109,7 +115,8 @@ def watch_api(proc: subprocess.Popen) -> None:
             if path == "/v1/webhooks/razorpay":
                 meaning = {"200": "accepted", "401": "REFUSED: signature does not match RAZORPAY_WEBHOOK_SECRET",
                            "503": "not ready, Razorpay will retry"}.get(status, "")
-                say(f"  [{time.strftime('%H:%M:%S')}] webhook from Razorpay -> {status} {meaning}")
+                # any caller of the webhook address (Razorpay, or a check of ours); the payment event line says what it was
+                say(f"  [{time.strftime('%H:%M:%S')}] call to the webhook address -> {status} {meaning}")
             continue
         if line and not any(n in line for n in noise):
             say("  [api] " + safe(line))
@@ -244,8 +251,9 @@ def serve() -> int:
     def api_env(public: str, webhook_secret: str) -> dict:
         env = dict(base_env, AUTOPRINT_V4_DATABASE_URL=db_url, AUTOPRINT_V4_STORAGE_BACKEND="local",
                    AUTOPRINT_V4_LOCAL_STORAGE_DIR=str(tmp / "files"), AUTOPRINT_V4_MAINTENANCE_TOKEN=token,
-                   AUTOPRINT_V4_SIGNING_KEY=signing_key, AUTOPRINT_V4_PUBLIC_BASE_URL=BASE,
-                   AUTOPRINT_V4_WEB_BASE_URL=public, AUTOPRINT_V4_BACKGROUND_MAINTENANCE="true",
+                   # uploads and the return page go through the local website, as on the real site
+                   AUTOPRINT_V4_SIGNING_KEY=signing_key, AUTOPRINT_V4_PUBLIC_BASE_URL=WEB,
+                   AUTOPRINT_V4_WEB_BASE_URL=WEB, AUTOPRINT_V4_BACKGROUND_MAINTENANCE="true",
                    AUTOPRINT_V4_FINFLOW_BACKEND="razorpay", RAZORPAY_KEY_ID=env_file["RAZORPAY_KEY_ID"],
                    RAZORPAY_KEY_SECRET=env_file["RAZORPAY_KEY_SECRET"])
         if webhook_secret:
@@ -255,6 +263,9 @@ def serve() -> int:
     signing_key = secrets.token_hex(24)
     secret_now = env_file.get("RAZORPAY_WEBHOOK_SECRET", "")
     api = start_api(api_env(BASE, secret_now))
+    web = subprocess.Popen([NPX, "vite", "--port", str(WEB_PORT), "--strictPort", "--host", "127.0.0.1"], cwd=ROOT / "apps" / "web",
+                           env=dict(base_env, AP_API_PROXY=BASE), shell=os.name == "nt",
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     tunnel = None
     stop = threading.Event()
     try:
@@ -294,17 +305,24 @@ def serve() -> int:
             say("!" * 72)
             return 3
         say("  Tunnel OK: /health/ready answered 200 through the tunnel.")
+        end = time.time() + 60
+        while time.time() < end:
+            try:
+                if httpx.get(WEB + f"/v1/shops/{SHOP}", timeout=3).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(1)
+        else:
+            raise SystemExit(f"the local website did not start on {WEB}")
 
-        # restart once with the public address, so Razorpay's "back to the shop" link after paying lands somewhere real
         def restart(webhook_secret: str) -> subprocess.Popen:
             nonlocal api
             stop_process(api)
             time.sleep(1)
-            api = start_api(api_env(public, webhook_secret))
+            api = start_api(api_env(BASE, webhook_secret))
             wait_ready(api)
             return api
-        restart(secret_now)
-
         STATE.parent.mkdir(parents=True, exist_ok=True)
         STATE.write_text(json.dumps({"base": BASE, "token": token, "device_id": device["device_id"],
                                      "device_secret": device["device_secret"], "db": db_url}), encoding="utf-8")
@@ -314,6 +332,7 @@ def serve() -> int:
         say("Create it in Razorpay (Test mode) > Settings > Webhooks yourself, then put its secret in .env as")
         say("RAZORPAY_WEBHOOK_SECRET. This script notices it and restarts the API (same address, same database).")
         say("The address changes every time this script starts.")
+        say(f"Customer side (local website): {WEB}/s/{SHOP}  -> send a PDF -> Pay")
         say("Webhook secret in .env now: " + ("yes (in use)" if secret_now else "not yet"))
         say("=" * 72 + "\n")
         threading.Thread(target=watch_db, args=(db_url, stop), daemon=True).start()
@@ -355,7 +374,7 @@ def serve() -> int:
         return 0
     finally:
         stop.set()
-        for p in (tunnel, api):
+        for p in (tunnel, web, api):
             stop_process(p)
         time.sleep(1)
         STATE.unlink(missing_ok=True)
@@ -423,26 +442,34 @@ def order() -> int:
     return 0
 
 
+def newest(cur) -> tuple:
+    cur.execute("SELECT id, short_code FROM ap.orders WHERE status <> 'draft' ORDER BY created_at DESC LIMIT 1")
+    row = cur.fetchone()
+    if row is None:
+        raise SystemExit(f"no order yet: send a PDF at {WEB}/s/{SHOP} (or run  scripts\razorpay_local.py order)")
+    return row
+
+
 def status() -> int:
-    st = state()
-    if "order_id" not in st:
-        raise SystemExit("no order yet: run  scripts\\razorpay_local.py order")
-    c = httpx.Client(base_url=st["base"], timeout=30)
-    view = c.get(f"/v1/orders/{st['order_id']}", headers={"X-Order-Secret": st["order_secret"]}).json()
-    dev = {"X-Device-Id": st["device_id"], "X-Device-Secret": st["device_secret"]}
-    jobs = {j["job_id"] for j in view["jobs"]}
-    at_shop = [j for j in c.get("/v1/agent/jobs", headers=dev).json()["jobs"] if j["job_id"] in jobs]
     import psycopg2
+    st = state()
     with psycopg2.connect(st["db"]) as conn, conn.cursor() as cur:
+        oid, code = newest(cur)
+        cur.execute("SELECT id::text, status::text FROM ap.jobs WHERE order_id = %s ORDER BY created_at", (oid,))
+        jobs = cur.fetchall()
         cur.execute("SELECT p.status, p.amount_paise, rp.amount_paise, rp.payment_id IS NOT NULL FROM ap.payments p "
-                    "LEFT JOIN ap.razorpay_payments rp ON rp.link_id = p.external_ref WHERE p.order_id = %s", (st["order_id"],))
+                    "LEFT JOIN ap.razorpay_payments rp ON rp.link_id = p.external_ref WHERE p.order_id = %s", (oid,))
         pay, base, paid, have_pay = cur.fetchone()
-        cur.execute("SELECT status, amount_paise, external_ref IS NOT NULL FROM ap.refunds WHERE order_id = %s", (st["order_id"],))
+        cur.execute("SELECT status, amount_paise, external_ref IS NOT NULL FROM ap.refunds WHERE order_id = %s", (oid,))
         refunds = cur.fetchall()
         cur.execute("SELECT type, outcome, left(event_id, 4) FROM ap.payment_events ORDER BY received_at")   # this run only
         events = cur.fetchall()
+    dev = {"X-Device-Id": st["device_id"], "X-Device-Secret": st["device_secret"]}
+    ids = {j[0] for j in jobs}
+    at_shop = [j for j in httpx.get(st["base"] + "/v1/agent/jobs", headers=dev, timeout=30).json()["jobs"] if j["job_id"] in ids]
+    say(f"Order {code}")
     say(f"Payment: {pay} (shop's price {rupees(base)}; Razorpay payment recorded: {'yes, ' + rupees(paid) if have_pay else 'no'})")
-    say(f"Jobs (customer's view): {', '.join(j['status'] for j in view['jobs'])}")
+    say(f"Jobs: {', '.join(j[1] for j in jobs)}")
     say(f"Given to the shop's computer: {'YES, ' + ', '.join(j['status'] + ' / payment ' + str(j.get('payment_status')) for j in at_shop) if at_shop else 'no'}")
     say("Refunds: " + ("; ".join(f"{s} {rupees(a)} (Razorpay refund id {'yes' if ref else 'no'})" for s, a, ref in refunds) or "none"))
     for typ, outcome, pre in events:
@@ -451,14 +478,18 @@ def status() -> int:
 
 
 def reject() -> int:
+    import psycopg2
     st = state()
-    c = httpx.Client(base_url=st["base"], timeout=30)
-    view = c.get(f"/v1/orders/{st['order_id']}", headers={"X-Order-Secret": st["order_secret"]}).json()
+    with psycopg2.connect(st["db"]) as conn, conn.cursor() as cur:
+        oid, code = newest(cur)
+        cur.execute("SELECT id::text FROM ap.jobs WHERE order_id = %s", (oid,))
+        jobs = [r[0] for r in cur.fetchall()]
     dev = {"X-Device-Id": st["device_id"], "X-Device-Secret": st["device_secret"]}
-    for j in view["jobs"]:
-        r = c.post(f"/v1/agent/jobs/{j['job_id']}/reject", headers=dev, json={})
-        say(f"Shop rejects job: HTTP {r.status_code} {'' if r.status_code == 200 else r.json().get('error', {}).get('code')}")
-    c.get("/v1/agent/jobs", headers=dev)                         # the shop's poll also sends due refunds
+    with httpx.Client(base_url=st["base"], timeout=30) as c:
+        for job in jobs:
+            r = c.post(f"/v1/agent/jobs/{job}/reject", headers=dev, json={})
+            say(f"Shop rejects the job of order {code}: HTTP {r.status_code} {'' if r.status_code == 200 else r.json().get('error', {}).get('code')}")
+        c.get("/v1/agent/jobs", headers=dev)                     # the shop's poll also sends due refunds
     time.sleep(2)
     return status()
 

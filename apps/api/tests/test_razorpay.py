@@ -387,3 +387,21 @@ def at_shop(agent, raw_db, order):
     """The jobs of this order that the shop's computer is given."""
     ids = {r[0] for r in raw_db.rows("SELECT id::text FROM ap.jobs WHERE order_id = %s", (order,))}
     return [j for j in agent.poll().json()["jobs"] if j["job_id"] in ids]
+
+
+def test_only_the_signed_webhook_confirms_refresh_and_pay_again_never_do(api, razorpay, raw_db):
+    """Razorpay already shows the link paid, but its webhook has not come: nothing reaches the shop (H-35)."""
+    from conftest import Flow
+    shop = prepaid_shop(raw_db)
+    f = Flow(api, shop)
+    f.full(pdfs.blank(3))
+    assert api.post(f"/v1/orders/{f.order_id}/pay", headers=f.h).status_code == 200
+    link = raw_db.one("SELECT external_ref FROM ap.payments WHERE order_id = %s", (f.order_id,))
+    razorpay.links[link]["status"] = "paid"                                # what the redirect and a fetch would say
+    r = api.post(f"/v1/orders/{f.order_id}/payment/refresh", headers=f.h)
+    assert r.status_code == 200 and r.json()["payment_status"] == "pending"
+    api.post(f"/v1/orders/{f.order_id}/pay", headers=f.h)                  # pressed again after paying
+    assert job_status(raw_db, f.order_id) == ["awaiting_payment"]
+    assert raw_db.one("SELECT status::text FROM ap.payments WHERE order_id = %s", (f.order_id,)) == "pending"
+    assert hook(api, razorpay.pay_link(link)).status_code == 200            # the webhook: now it counts
+    assert job_status(raw_db, f.order_id) == ["awaiting_approval"]

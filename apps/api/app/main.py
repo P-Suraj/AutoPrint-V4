@@ -385,6 +385,9 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if intent.environment != settings.finflow_environment:
             log.error("payment mismatch: a payment from the other environment was not used")
             return
+        if razorpay_on and intent.status == "captured":
+            # H-35: with Razorpay a payment is confirmed ONLY by its signed webhook, never by reading the link back
+            return
         if intent.status == "captured":
             db.call("payment_captured", f"read:{intent.id}:captured", intent.id, as_uuid(intent.order_id), as_uuid(intent.quote_id),
                     as_paise(intent.amount_paise), as_text(intent.currency), as_text(intent.merchant_id))
@@ -865,7 +868,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             raise ApiException(pay["refused"])
         # "failed" is asked about too: an order that ran out of time may still have been paid, and then the money
         # has to be found so that it can go back
-        if payments_on and pay["mode"] == "finflow" and pay["status"] in ("pending", "failed") and pay["ref"]:
+        # Razorpay (H-35): only the signed webhook confirms a payment, so refresh answers what the database knows
+        if payments_on and not razorpay_on and pay["mode"] == "finflow" and pay["status"] in ("pending", "failed") and pay["ref"]:
             try:
                 record_intent(finflow.get_intent(pay["ref"]))
                 pay = db.one(f"SELECT {read}", (order_id,))[0]
