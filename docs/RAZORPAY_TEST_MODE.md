@@ -40,6 +40,7 @@ Walkthrough, in a second window: `... razorpay_local.py order` (1-page order, pr
 WhatsApp prepaid needs Meta's webhook to reach this PC (`scripts/whatsapp_local.py`); not tried.
 
 **Runs:** 8 Dec 2026 on the founder's Wi-Fi: throwaway database, API and test shop came up (shop shows online payments = True); cloudflared gave no address within 60 s, so the script stopped with the hotspot message. No webhook, payment or refund yet.
+8 Dec, attempt 2, on the founder's phone hotspot (this PC got 192.168.78.x): cloudflared DID give a tunnel address this time, but for 60 s this PC could not look the tunnel's name up (DNS failure), so `/health/ready` never answered through the tunnel and the script stopped as instructed. Not known whether Razorpay itself could have reached it (the script does not test that, by the founder's rule: no other workarounds).
 
 ## Razorpay facts used
 
