@@ -383,7 +383,7 @@ function ShopFlow({ shopCode }: { shopCode: string }) {
               <div className="quote rise" aria-live="polite">
                 <div>
                   <p className="total">{rupees(quote.total_paise)}</p>
-                  <p className="meta">{quote.items.length === 1 ? `${quote.items[0].printed_sides} sides × ${rupees(quote.items[0].paise_per_side)}` : `${quote.items.length} files`} · pay at the counter</p>
+                  <p className="meta">{quote.items.length === 1 ? `${quote.items[0].printed_sides} sides × ${rupees(quote.items[0].paise_per_side)}` : `${quote.items.length} files`} · {shop.online_payments ? "pay online after sending" : "pay at the counter"}</p>
                 </div>
                 <button className="primary big" onClick={send} disabled={!!busy}>{busy ? <><i className="spinner" />{busy}</> : <>Send to shop<Icon.arrow size={20} /></>}</button>
                 <button className="link" onClick={() => setQuote(null)} disabled={!!busy}>Change settings</button>

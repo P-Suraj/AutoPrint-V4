@@ -116,6 +116,22 @@ def test_job_transitions_by_human_resolution(shop, db):
     assert job_status(db, job_id) == "approved"; cover("job", "failed", "approved", "device")
 
 
+def test_job_transitions_with_online_payment(paid_shop, db):
+    manual = paid_shop()
+    a = manual.paid_order()
+    assert job_status(db, a["job_ids"][0]) == "awaiting_approval"; cover("job", "awaiting_payment", "awaiting_approval", "system")
+    b = manual.submitted_order(); db.call("cancel_order", b["order_id"])
+    assert job_status(db, b["job_ids"][0]) == "cancelled"; cover("job", "awaiting_payment", "cancelled", "customer")
+    c = manual.submitted_order(); expire_order(db, c["order_id"]); db.call("sweep")
+    assert job_status(db, c["job_ids"][0]) == "expired"; cover("job", "awaiting_payment", "expired", "system")
+    auto = paid_shop("auto"); device = auto.device()
+    db.run("UPDATE ap.devices SET last_seen_at = now() WHERE id=%s", (device,))
+    d = auto.paid_order()
+    assert job_status(db, d["job_ids"][0]) == "approved"; cover("job", "awaiting_payment", "approved", "system")
+    db.run("UPDATE ap.jobs SET approved_at = now() - interval '16 minutes' WHERE id=%s", (d["job_ids"][0],)); db.call("sweep")
+    assert job_status(db, d["job_ids"][0]) == "awaiting_approval"; cover("job", "approved", "awaiting_approval", "system")
+
+
 # ---------------------------------------------------------------- attempt
 def test_attempt_transitions(shop, db):
     order, job_id, device, c = printing(shop, db)
@@ -159,7 +175,7 @@ def test_every_allowed_transition_has_a_scenario_and_nothing_else_does(db):
 
 
 # ---------------------------------------------------------------- illegal moves are refused from every job state
-@pytest.mark.parametrize("state", ["awaiting_approval", "approved", "printing", "completed", "failed", "needs_attention", "rejected", "cancelled", "expired"])
+@pytest.mark.parametrize("state", ["awaiting_payment", "awaiting_approval", "approved", "printing", "completed", "failed", "needs_attention", "rejected", "cancelled", "expired"])
 def test_actions_that_are_not_allowed_in_a_state_change_nothing(shop, db, state):
     device = shop.device()
     order = shop.submitted_order(); job_id = order["job_ids"][0]

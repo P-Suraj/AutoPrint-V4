@@ -32,8 +32,8 @@ export function TopBar({ to = "/", children }: { to?: string; children?: ReactNo
 }
 
 /** Two or three choices side by side, as large touch targets. Real radio buttons underneath. */
-export function Segmented<T extends string>({ label, value, options, onChange }: {
-  label: string; value: T; options: { value: T; label: string; hint?: string }[]; onChange: (v: T) => void;
+export function Segmented<T extends string>({ label, value, options, onChange, disabled = false }: {
+  label: string; value: T; options: { value: T; label: string; hint?: string }[]; onChange: (v: T) => void; disabled?: boolean;
 }) {
   const name = useId();
   // the white thumb slides to the chosen option (styles.css moves it with a transform, using these two numbers)
@@ -41,10 +41,10 @@ export function Segmented<T extends string>({ label, value, options, onChange }:
   return (
     <div className="field" role="radiogroup" aria-label={label}>
       <span className="field-label">{label}</span>
-      <div className="seg" style={thumb}>
+      <div className={`seg${disabled ? " off" : ""}`} style={thumb}>
         {options.map((o) => (
           <label key={o.value} className={o.value === value ? "on" : ""}>
-            <input type="radio" name={name} checked={o.value === value} onChange={() => onChange(o.value)} />
+            <input type="radio" name={name} checked={o.value === value} disabled={disabled} onChange={() => onChange(o.value)} />
             <span>{o.label}</span>
             {o.hint && <small>{o.hint}</small>}
           </label>

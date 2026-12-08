@@ -124,6 +124,36 @@ class Shop:
                 "doc_ids": doc_ids, "total": total, "short_code": o["short_code"]}
 
 
+class PaidShop(Shop):
+    """A shop that takes payment online (migration 0026). mode is 'manual' or 'auto'; rail is 'verified' (a payment
+    service confirms the money) or 'upi_direct' (the shopkeeper does, by approving)."""
+    MERCHANT = "m_test_shop"
+
+    def __init__(self, db: Db, mode="manual", rail="verified"):
+        super().__init__(db)
+        db.run("UPDATE ap.shops SET finflow_merchant_id=%s, payment_rail=%s, online_payments=true, print_mode=%s WHERE id=%s",
+               (self.MERCHANT, rail, mode, self.id))
+
+    def start_payment(self, order):
+        """The customer pressed Pay and the payment service gave a reference. Returns that reference."""
+        st = self.db.call("payment_start", order["order_id"], 45)
+        assert st["result"] == "ok", st
+        ref = st["external_ref"] or "pi_" + uuid.uuid4().hex
+        assert self.db.call("payment_attach", order["order_id"], st["attempt"], ref)["result"] == "ok"
+        return ref
+
+    def capture(self, order, ref, event_id=None, amount=None, merchant=None):
+        return self.db.call("payment_captured", event_id or "evt_" + uuid.uuid4().hex, ref, order["order_id"],
+                            order["quote_id"], order["total"] if amount is None else amount, "INR", merchant or self.MERCHANT)
+
+    def paid_order(self, **kwargs):
+        order = self.submitted_order(**kwargs)
+        order["ref"] = self.start_payment(order)
+        res = self.capture(order, order["ref"])
+        assert res["result"] == "ok" and res["applied"] is True, res
+        return order
+
+
 def run_in_threads(funcs):
     """Run callables simultaneously; return their results in order."""
     results = [None] * len(funcs)

@@ -15,4 +15,5 @@ CUSTOMER_MESSAGE: dict[JobStatus, str] = {
     JobStatus.rejected: "The shop declined this print.",
     JobStatus.cancelled: "Cancelled.",
     JobStatus.expired: "The shop did not approve this in time. Please start a new order.",
+    JobStatus.awaiting_payment: "Waiting for your payment.",
 }

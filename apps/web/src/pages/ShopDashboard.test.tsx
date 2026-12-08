@@ -14,7 +14,8 @@ import ShopDashboard from "./ShopDashboard";
 const table: Schemas["RateTable"] = { simplex: [{ from_sides: 1, to_sides: null, paise_per_side: 200 }], duplex: [{ from_sides: 1, to_sides: null, paise_per_side: 150 }] };
 const settings = (extra: Partial<Schemas["ShopSettings"]> = {}): Schemas["ShopSettings"] => ({
   shop_code: "TST001", shop_name: "Test Shop", color_enabled: true, bw: table, color: table, rate_card_version: 1,
-  upi_id: null, upi_link_enabled: false, ...extra,
+  upi_id: null, upi_link_enabled: false, payments_available: false, online_payments: false, print_mode: "manual",
+  auto_available: false, payments_can_be_set_up: false, ...extra,
 });
 const saveSettings = vi.mocked(shopApi.saveSettings);
 const choice = (label: string) => within(screen.getByRole("radiogroup", { name: "Pay link on WhatsApp" })).getByRole("radio", { name: label }) as HTMLInputElement;

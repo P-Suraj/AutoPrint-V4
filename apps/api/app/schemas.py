@@ -35,6 +35,23 @@ class PaymentStatus(str, Enum):
 class JobStatus(str, Enum):
     awaiting_approval = "awaiting_approval"; approved = "approved"; printing = "printing"; completed = "completed"
     failed = "failed"; needs_attention = "needs_attention"; rejected = "rejected"; cancelled = "cancelled"; expired = "expired"
+    awaiting_payment = "awaiting_payment"
+
+
+class RefundStatus(str, Enum):
+    """What the customer and the shopkeeper are told about money going back. Not a SQL enumeration."""
+    pending = "pending"; refunded = "refunded"; failed = "failed"
+
+
+class PaymentRail(str, Enum):
+    """How the money reaches the shop. upi_direct: to the shop's own UPI ID, and the shopkeeper confirms it by
+    approving. verified: a payment service confirms it by itself."""
+    upi_direct = "upi_direct"; verified = "verified"
+
+
+class PrintMode(str, Enum):
+    """manual: the shopkeeper approves every request. auto: a request that is paid online prints by itself."""
+    manual = "manual"; auto = "auto"
 
 
 class AttemptStatus(str, Enum):
@@ -72,6 +89,7 @@ class ShopPublic(Strict):
     whatsapp_number: Optional[str] = Field(
         default=None, description="AutoPrint's WhatsApp number (digits with country code, e.g. 919876543210) that "
                                   "routes a PDF to a shop by its code; null when WhatsApp intake is not set up")
+    online_payments: bool = Field(default=False, description="True when this shop is paid online before it prints")
 
 
 class Slab(Strict):
@@ -168,6 +186,8 @@ class OrderJobView(Strict):
     document_name: str
     status: JobStatus
     customer_message: str = Field(description="Conservative wording. Never says 'printed'.")
+    amount_paise: Optional[int] = Field(default=None, description="The price of this file")
+    refund_status: Optional[RefundStatus] = Field(default=None, description="Set when this file's price is going back to the customer")
 
 
 class OrderView(Strict):
@@ -181,6 +201,21 @@ class OrderView(Strict):
     amount_paise: Optional[int]
     can_cancel: bool
     jobs: list[OrderJobView]
+    pay_by: Optional[datetime] = Field(default=None, description="Set while an online payment is awaited: pay before this time")
+    refund_status: Optional[RefundStatus] = Field(default=None, description="All refunds of this order taken together")
+    refund_paise: int = Field(default=0, description="How much of the payment is going back or has gone back")
+    payment_claimed: bool = Field(default=False, description="The customer said they paid by UPI; the shop is checking. Not proof of payment")
+    payment_rail: Optional[PaymentRail] = None
+
+
+class PayResponse(Strict):
+    checkout_url: str = Field(description="Send the customer's browser here to pay. Coming back from it proves nothing.")
+    pay_by: datetime
+
+
+class PaymentRefreshResponse(Strict):
+    """The server asked the payment service itself. Only that answer, never the browser, marks an order paid."""
+    payment_status: PaymentStatus
 
 
 class CancelOrderResponse(Strict):
@@ -256,6 +291,20 @@ class ShopSettings(Strict):
     color: Optional[RateTable] = None
     upi_id: Optional[str] = Field(default=None, description="The shop's UPI ID (name@bank), or null")
     upi_link_enabled: bool = Field(default=False, description="WhatsApp customers also get an optional Pay link to upi_id")
+    payments_available: bool = Field(default=False, description="True once the shop has a way to be paid (its UPI ID, or a verified account); only then can online payments be switched on")
+    online_payments: bool = False
+    print_mode: PrintMode = PrintMode.manual
+    payment_rail: Optional[PaymentRail] = None
+    upi_vpa: Optional[str] = Field(default=None, description="upi_direct rail: the UPI ID customers pay to")
+    upi_payee_name: Optional[str] = Field(default=None, description="The name customers should see in their UPI app")
+    auto_available: bool = Field(default=False, description="Printing by itself needs a payment that is confirmed without a person; not possible with a UPI ID alone")
+    payments_can_be_set_up: bool = Field(default=False, description="False while this server has no payment service: the UPI form is then not offered")
+
+
+class ShopUpiSetup(Strict):
+    """The shopkeeper's own UPI ID, the one printed on the shop's UPI scanner."""
+    upi_id: str = Field(min_length=5, max_length=320, description="Looks like name@bank")
+    payee_name: str = Field(min_length=1, max_length=60, description="The name the customer will see in their UPI app")
 
 
 class ShopSettingsUpdate(Strict):
@@ -267,6 +316,8 @@ class ShopSettingsUpdate(Strict):
     color: Optional[RateTable] = None
     upi_id: Optional[str] = Field(default=None, max_length=320)
     upi_link_enabled: Optional[bool] = None
+    online_payments: Optional[bool] = None
+    print_mode: Optional[PrintMode] = Field(default=None, description="auto is only possible while online payments are on")
 
 
 class PayInfo(Strict):
@@ -334,7 +385,9 @@ class JobSummary(Strict):
     source: str = Field(default="web", description="Where the order came from: web, whatsapp or intake (another service)")
     sender_label: Optional[str] = Field(default=None, description="Sender's profile name and the last 4 digits of the number (never the full number)")
     note: Optional[str] = Field(default=None, description="The sender's message caption, verbatim (at most 200 characters)")
-
+    payment_status: Optional[PaymentStatus] = Field(default=None, description="paid: the order was paid online, collect nothing. not_required: collect at the counter. pending: the customer says they paid by UPI, not confirmed yet")
+    refund_status: Optional[RefundStatus] = Field(default=None, description="Set when this file's price is going back to the customer")
+    payment_rail: Optional[PaymentRail] = Field(default=None, description="upi_direct: 'pending' means the customer says they paid, check your UPI app before approving; money owed back is returned by hand")
 
 class WakeChannel(Strict):
     """Where the shop app listens for "something arrived, poll now" (Supabase Realtime broadcast; app/wake.py).

@@ -9,6 +9,8 @@ The database port is blocked from the founder PC, so these tools go through the 
 2. Create the shopkeeper link: `PY scripts/ap_remote.py shop-link ABC123 --label owner`. It prints a private link once; hand it over in person.
 3. The customer link is `https://autoprint-v4.vercel.app/s/ABC123`. Print the counter QR for it. The shopkeeper can print the counter sign from their dashboard ("Print your counter sign"), or open `https://autoprint-v4.vercel.app/poster/ABC123`. **Not yet checked:** scanning the printed sign with a real phone.
 
+**Several pilot shops at once (written 9 October 2026; not yet run live):** `apps\api\.venv\Scripts\python.exe scripts\make_pilot_shops.py` creates `PLT001` to `PLT005` ("Pilot Shop 1" to "Pilot Shop 5") with the test shop's prices and one private link each. The links are written to `dist\PILOT_SHOP_LINKS.txt` (git-ignored) and are not shown on the screen; open that file yourself and never paste it into a chat. Other codes or prices: `--prefix UNI --count 3 --rates rates.json`. A code that already exists is left alone, so running it twice is safe. Each shopkeeper sets the real name and prices on the dashboard; you can also `rename PLT001 "Real name"`.
+
 ## 2. Install at the shop (target under 15 minutes; not yet timed on a clean PC)
 1. Copy `dist\AutoPrintSetup-<version>.exe` to the shop PC. Verify its SHA-256 matches `AutoPrintSetup-<version>.exe.sha256.txt`.
 2. Run it. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway** (the file is not signed yet). Keep "Start AutoPrint when I sign in" ticked.
@@ -85,3 +87,75 @@ Design: `docs/INTAKE_DESIGN.md`. Founder setup: `docs/pilot/WHATSAPP_SETUP.md`. 
 **Update 3 Dec 2026 (H-25):** one AutoPrint WhatsApp number for all shops. Connect it once with `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py intake-add-whatsapp --phone-number-id ID --label "AutoPrint WhatsApp"` (no `--shop`). Put the public `AUTOPRINT_V4_WHATSAPP_NUMBER=<digits with country code>` in `.env` too: posters and shop pages then show the WhatsApp QR with the shop code pre-typed. Files without a usable code are held 1 hour, then deleted; `intake-list` shows held, routed-after-hold and expired counts. A shop-tied channel (`--shop CODE`) still works and ignores codes.
 
 **Deletion requests (privacy.html, 3 Dec 2026):** customers email psuraj1947@gmail.com with the shop code and pickup code, or the time and last 4 digits. The page promises deletion within 7 days and a confirming reply. Use `purge` above; it also blanks the WhatsApp name, last 4 digits and note on that order (H-26 work).
+## 10. (Replaced by section 11 on 8 October 2026.) The first payments demo, with a pretend payment service
+
+Nothing here touches the live site, the live database or the installed Windows app. No real money: the payment page is a test page.
+
+1. Start the local database if it is not running (`docs/HANDOVER.md` section 6).
+2. `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py` (the shopkeeper approves each paid request) or `... run_local_demo.py auto` (a paid request prints by itself). It prints the customer page address (`http://127.0.0.1:5173/s/DEM001`) and writes the shopkeeper's dashboard link to `dist\LOCAL_DEMO.txt`. Leave the window open; Ctrl+C stops everything and removes the scratch database.
+3. Customer: open the customer page, choose a PDF, send, press "Pay", press "Pay (test)" or "Fail (test)" on the test page.
+4. Shopkeeper: open the link from `dist\LOCAL_DEMO.txt`; "Online payments" and "Print mode" are in "Prices and shop details".
+5. Windows app as a test copy (its own data folder, never the installed one), in a NEW PowerShell window:
+   ```
+   $env:AUTOPRINT_DATA_DIR = "F:\ap-local-data"
+   $env:AUTOPRINT_API_URL  = "http://127.0.0.1:8000"
+   & "C:\Program Files\dotnet\dotnet.exe" run --project F:\Projects\AutoPrint-V4\apps\desktop\src\AutoPrint.Desktop
+   ```
+   Type the code it shows into the dashboard ("Connect a computer"). It asks for a printer of its own: **a real printer means real paper**; choose "Microsoft Print to PDF" to try without paper. The scratch database is new on every start of the demo, so delete `F:\ap-local-data` and connect again after restarting it.
+6. A quick self-check with no clicking: `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py check` (sends, pays, cancels, checks the refund, prints PASS).
+
+When payments go live one day (not now): apply migrations 0023 and 0024 (the payment ones; 0022 is the slow heartbeat), set the `AUTOPRINT_V4_FINFLOW_*` variables on the host, link the shop's account with `scripts\ap_remote.py payments CODE --link ID`, and the shopkeeper switches it on. Until an account is linked a shop cannot switch it on, and with the backend `off` (the default) the API refuses to.
+
+## 11. Paying by UPI: trying it on this PC (built 8 October 2026; NOT live)
+
+Nothing here touches the live site, the live database or the installed Windows app. The demo shop's UPI ID is made up (`demo.printshop@upi`): **do not really pay**, press "I have paid".
+
+1. Start the local database if it is not running (`docs/HANDOVER.md` section 6).
+2. `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py`. It starts FinFlow V2 (`F:\Projects\finflow-V2`, port 8100), the AutoPrint API (8000) and the website (5173), prints the customer page address (`http://127.0.0.1:5173/s/DEM001`) and writes the shopkeeper's dashboard link to `dist\LOCAL_DEMO.txt`. Leave the window open; Ctrl+C stops everything.
+3. Shopkeeper's set-up: open the link from `dist\LOCAL_DEMO.txt`, "Prices and shop details", "Get paid by UPI". Press "Change" and type your OWN UPI ID to see the real thing: the QR code under "Check that this UPI ID is yours" should show your name when you scan it with your phone.
+4. Customer: open the customer page, choose a PDF, send, press "Pay by UPI". On the pay page look at the button and the QR code, then press "I have paid".
+5. Shopkeeper's side needs the Windows app as a test copy (its own data folder, never the installed one), in a NEW PowerShell window:
+   ```
+   $env:AUTOPRINT_DATA_DIR = "F:\ap-local-data"
+   $env:AUTOPRINT_API_URL  = "http://127.0.0.1:8000"
+   & "C:\Program Files\dotnet\dotnet.exe" run --project F:\Projects\AutoPrint-V4\apps\desktop\src\AutoPrint.Desktop
+   ```
+   Type the code it shows into the dashboard ("Connect a computer"). It asks for a printer of its own: **a real printer means real paper**; choose "Microsoft Print to PDF" to try without paper. The request appears as "CUSTOMER SAYS PAID". The scratch database is new on every start of the demo, so delete `F:\ap-local-data` and connect again after restarting it.
+6. A self-check with no clicking: `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py check` (three orders through every step, prints PASS).
+
+**To try the pay page on a real phone** (the test that matters): the phone must reach this PC, which the demo does not set up (it listens on 127.0.0.1 only). Ask a model session to add a "phone" mode when you want to do this; it needs the PC's Wi-Fi address in three settings.
+
+## 12. The phone app: running it on your own Android phone (built 8 October 2026; never yet run on a phone)
+
+The app is in `apps\mobile`. It runs inside the free **Expo Go** app; nothing is installed on the phone except Expo Go.
+
+**A. Against the live site (pay at the counter only; nothing local needed)**
+1. Phone: install "Expo Go" from Google Play. Phone and PC on the same Wi-Fi.
+2. PC, PowerShell: `cd F:\Projects\AutoPrint-V4\apps\mobile` then `npx expo start`.
+3. In Expo Go press "Scan QR code" and scan the code shown in the PowerShell window. If it cannot connect: Ctrl+C, then `npx expo start --tunnel`.
+4. In the app type `TST001`. An order sent this way is a real order on the live test shop.
+
+**B. With payment by UPI (everything local)**
+1. PC, PowerShell: `cd F:\Projects\AutoPrint-V4` then `apps\api\.venv\Scripts\python.exe scripts\run_local_demo.py phone`. To be paid on your own UPI ID (so that the name is yours and a real payment can be tried): `... run_local_demo.py phone yourname@bank "Your Name"`. **With a real UPI ID, paying moves real money to it.** Windows may ask whether to allow Python and Node on private networks: allow.
+2. A NEW PowerShell window: `cd F:\Projects\AutoPrint-V4\apps\mobile` then `npx expo start --clear`. Scan the QR code with Expo Go.
+3. In the app type `DEM001`, choose a PDF, "See exact price", "Send to shop", "Pay by UPI". Your UPI app should open with the amount filled in.
+4. The shopkeeper's side is the Windows app test copy (section 11, step 5) with `$env:AUTOPRINT_API_URL = "http://127.0.0.1:8000"`, on this PC.
+5. Ctrl+C in the first window stops the demo and puts the app back on its default server.
+
+Write down for each UPI app you try (Google Pay, PhonePe, Paytm): did it open; did it accept the payment; did it return to AutoPrint by itself; what the AutoPrint screen said afterwards. That list is what the next session needs.
+
+## 13. The phone app as an installable APK (set up 8 October 2026; no build has been made yet)
+
+This PC cannot build an Android app itself (no Android build tools, and it is short of memory). The APK is built free on Expo's servers under the founder's own Expo account. **The build uploads the repository's tracked files to Expo.** `apps\mobile\eas.json` holds the two build kinds: `preview` (an APK to install by hand) and `production` (the bundle for Google Play, later).
+
+1. Once: make a free account at https://expo.dev.
+2. PowerShell:
+   ```
+   cd F:\Projects\AutoPrint-V4\apps\mobile
+   npx eas-cli login
+   npx eas-cli build --platform android --profile preview
+   ```
+   The first time it asks to create a project for the app and to make a signing key: answer yes to both (Expo keeps the key). It takes roughly 10 to 20 minutes and ends with a link and a QR code.
+3. Open the link on the phone, download the APK, and allow the browser to install apps when Android asks.
+
+What this APK does: it talks to the **live site**, so it shows "pay at the counter" (payments are not deployed) and an order sent from it is a real order. Use shop code `TST001`. To try payment by UPI, use Expo Go with the local demo (section 12, B): an installed APK cannot reach a server on this PC, because Android blocks plain `http` in installed apps.

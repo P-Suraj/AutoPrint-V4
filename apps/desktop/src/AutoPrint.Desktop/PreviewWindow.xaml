@@ -9,6 +9,7 @@
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 
         <Border Grid.Row="0" Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="20,12">
+            <StackPanel>
             <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <StackPanel Margin="0,0,20,0">
@@ -20,10 +21,16 @@
                     <local:Facts x:Name="Detail" Margin="0,2,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Margin="20,0,0,0">
-                    <TextBlock Style="{StaticResource Eyebrow}" Text="TO COLLECT" HorizontalAlignment="Right"/>
+                    <TextBlock x:Name="PayLabel" Style="{StaticResource Eyebrow}" Text="TO COLLECT" HorizontalAlignment="Right"/>
                     <TextBlock x:Name="AmountText" Style="{StaticResource Amount}" FontSize="22"/>
                 </StackPanel>
             </Grid>
+            <!-- only on a "customer says paid" request: what to look for in the UPI app before approving -->
+            <Border x:Name="CheckBox1" Visibility="Collapsed" Background="{StaticResource WarnSoft}" BorderBrush="{StaticResource WarnLine}" BorderThickness="1"
+                    CornerRadius="10" Padding="12,9" Margin="0,10,0,0">
+                <TextBlock x:Name="CheckText" Style="{StaticResource Body}" Foreground="{StaticResource Warn}" FontWeight="SemiBold"/>
+            </Border>
+            </StackPanel>
         </Border>
 
         <Grid Grid.Row="1" Background="#E2E8F0">

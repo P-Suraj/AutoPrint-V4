@@ -70,6 +70,7 @@ public static class JobText
         JobStatus.Rejected => "Rejected",
         JobStatus.Cancelled => "Cancelled by customer",
         JobStatus.Expired => "Not approved in time",
+        JobStatus.AwaitingPayment => "Waiting for payment",
         _ => s.ToString(),
     };
 
@@ -123,6 +124,139 @@ public static class JobText
         var info = new System.Globalization.StringInfo(flat);
         return info.LengthInTextElements <= max ? flat : info.SubstringByTextElements(0, max - 1).TrimEnd() + "…";
     }
+
+    // ---------------------------------------------------------------- finished requests, one line per order
+    /// <summary>The Finished list shows the files of one order together, like the Requests list does. An order's 4-character
+    /// code is used again once the order has ended, so the code alone does not say which order a file belongs to: the files of
+    /// one order were all sent at the same instant, and that instant is part of the key. The order of the rows is kept (the
+    /// group stands where its first file stood). A one-file order is a group of one.</summary>
+    public static IReadOnlyList<IReadOnlyList<JobSummary>> ByOrder(IEnumerable<JobSummary> rows)
+    {
+        var groups = new List<IReadOnlyList<JobSummary>>();
+        var open = new Dictionary<string, List<JobSummary>>();
+        foreach (var j in rows)
+        {
+            if (j.OrderFiles <= 1) { groups.Add([j]); continue; }
+            if (!open.TryGetValue(OrderKey(j), out var g)) { g = []; open[OrderKey(j)] = g; groups.Add(g); }
+            g.Add(j);
+        }
+        return groups;
+    }
+
+    public static string OrderKey(JobSummary j) => $"{j.OrderShortCode}|{j.CreatedAt.UtcTicks}";
+
+    /// <summary>"3 files", or "2 of 3 files" while the order's other files are still waiting or printing.</summary>
+    public static string FilesLine(IReadOnlyList<JobSummary> files) =>
+        files.Count >= files[0].OrderFiles ? Plural(files.Count, "file", "files") : $"{files.Count} of {files[0].OrderFiles} files";
+
+    /// <summary>One line for how an order's files ended. All the same: that state. Otherwise the commonest one with its
+    /// count ("2 of 3 sent to printer"); "View files" shows each.</summary>
+    public static string OrderState(IReadOnlyList<JobSummary> files)
+    {
+        var top = files.GroupBy(f => f.Status).OrderByDescending(g => g.Count()).First();
+        var words = State(top.Key);
+        return top.Count() == files.Count ? words : $"{top.Count()} of {files.Count} {char.ToLowerInvariant(words[0])}{words[1..]}";
+    }
+
+    /// <summary>What the shop owes back for the files of one order (paid to its own UPI ID), or null.</summary>
+    public static string? OwedLine(IReadOnlyList<JobSummary> files) =>
+        files.Where(OwesMoney).Sum(f => f.AmountPaise) is > 0 and var paise ? $"Return {Money(paise)} to the customer" : null;
+
+    // ---------------------------------------------------------------- online payment
+    /// <summary>The order of this request was paid online: nothing is collected at the counter. Anything else
+    /// (not required, or a server that does not say) is collected at the counter as before.</summary>
+    public static bool IsPaid(JobSummary j) => j.PaymentStatus == PaymentStatus.Paid;
+
+    /// <summary>The customer pays straight to the shop's own UPI ID. No service confirms that money: only the
+    /// shopkeeper can see it arrive, and money owed back is returned by him, by hand.</summary>
+    public static bool IsUpi(JobSummary j) => j.PaymentRail == PaymentRail.UpiDirect;
+
+    /// <summary>A waiting request whose customer says they paid by UPI. Nothing confirms it. The shopkeeper looks in
+    /// his own UPI app, and his approval is the confirmation. This is never "paid".</summary>
+    public static bool SaysPaid(JobSummary j) => IsUpi(j) && j.Status == JobStatus.AwaitingApproval && j.PaymentStatus == PaymentStatus.Pending;
+
+    /// <summary>The small heading above the amount on a card.</summary>
+    public static string PayLabel(JobSummary j) => SaysPaid(j) ? "CUSTOMER SAYS PAID" : !IsPaid(j) ? "TO COLLECT" : IsUpi(j) ? "PAID BY UPI" : "PAID ONLINE";
+
+    /// <summary>Beside the amount of a paid request in the Finished list.</summary>
+    public static string PaidShort(JobSummary j) => IsUpi(j) ? "Paid by UPI" : "Paid online";
+
+    /// <summary>The line under the amount of a paid request, so nobody asks the customer for money twice. Null when unpaid.</summary>
+    public static string? PaidNote(JobSummary j) => IsPaid(j) ? "Nothing to collect" : null;
+
+    /// <summary>What to look for before approving a "customer says paid" request. The customer pays the whole order in
+    /// one UPI payment, so the amount is the order's total (for a one-file order, that file's price). Null for any other request.</summary>
+    public static string? UpiCheck(JobSummary j) => !SaysPaid(j) ? null
+        : $"Check {Money(j.OrderFiles > 1 && j.OrderTotalPaise is { } total ? total : j.AmountPaise)} arrived in your UPI app (note: AutoPrint {j.OrderShortCode}) before you approve.";
+
+    /// <summary>The approve button of one request. On a "customer says paid" request, approving says the money arrived.
+    /// The short form is for one file in the list of an order card, where three buttons share a narrow row.</summary>
+    public static string ApproveLabel(JobSummary j, bool shortForm = false) =>
+        SaysPaid(j) ? (shortForm ? "Received, approve" : "Money received, approve") : shortForm ? "Approve" : "Approve and print";
+
+    /// <summary>The reject button of one request. On a "customer says paid" request, rejecting says the money did not arrive.</summary>
+    public static string RejectLabel(JobSummary j, bool shortForm = false) => !SaysPaid(j) ? "Reject" : shortForm ? "Not received" : "Not received, reject";
+
+    /// <summary>The approve button of an order card: all its waiting files, or the ones not being answered already.</summary>
+    public static string ApproveAllLabel(JobSummary j, int free, int files) => SaysPaid(j)
+        ? (free == files ? "Money received, approve all" : $"Money received, approve the other {free}")
+        : (free == files ? "Approve and print all" : $"Approve and print the other {free}");
+
+    public static string RejectAllLabel(JobSummary j) => SaysPaid(j) ? "Not received, reject all" : "Reject all";
+
+    /// <summary>What the shopkeeper is told before rejecting paid files. Verified payment: their amount is refunded by
+    /// itself. UPI to the shop: nothing is refunded by itself, he returns it. Null when none of them is paid (a
+    /// "customer says paid" request is not paid), and then rejecting needs no second click.</summary>
+    public static string? RefundWarning(IEnumerable<JobSummary> files)
+    {
+        var paid = files.Where(IsPaid).ToList();
+        if (paid.Count == 0) return null;
+        var sum = Money(paid.Sum(f => f.AmountPaise));
+        return paid.Any(IsUpi) ? $"You will need to return {sum} to the customer yourself." : $"This will refund {sum} to the customer.";
+    }
+    public static string? RefundWarning(JobSummary j) => RefundWarning([j]);
+
+    /// <summary>The button that confirms rejecting paid files. It promises a refund only where one happens by itself.</summary>
+    public static string RejectYes(IEnumerable<JobSummary> files) => files.Any(f => IsPaid(f) && IsUpi(f)) ? "Yes, reject" : "Yes, reject and refund";
+    public static string RejectYes(JobSummary j) => RejectYes([j]);
+
+    /// <summary>The shopkeeper owes this file's amount to the customer and has to hand it back himself: the server
+    /// reports that as a "failed" refund on the UPI rail, because nothing can send the money for him.</summary>
+    public static bool OwesMoney(JobSummary j) => IsUpi(j) && j.RefundStatus == RefundStatus.Failed;
+
+    /// <summary>Where the money of a finished request stands, when it is going back. Null when no refund is involved.</summary>
+    public static string? RefundNote(JobSummary j) => j.RefundStatus switch
+    {
+        RefundStatus.Failed when IsUpi(j) => $"Return {Money(j.AmountPaise)} to the customer",
+        RefundStatus.Pending => "Refund in progress",
+        RefundStatus.Refunded => "Refunded",
+        RefundStatus.Failed => "Refund failed. Settle with the customer at the counter.",
+        _ => null,
+    };
+
+    /// <summary>A paid request whose print did not go through, with the money not yet on its way back: the shopkeeper
+    /// has one hour to print it again. After that the server refunds it and refuses "Print again".</summary>
+    public static bool CanPrintAgainBeforeRefund(JobSummary j) => j.Status == JobStatus.Failed && IsPaid(j) && j.RefundStatus is null;
+
+    public const string HeldForAnHour = "The payment is held for one hour. Print again before then, or it is refunded to the customer.";
+
+    /// <summary>Beside "Print again" on a paid request that did not go through.</summary>
+    public static string PrintAgainNote(JobSummary j) => IsUpi(j) ? $"Print again, or return {Money(j.AmountPaise)} to the customer." : HeldForAnHour;
+
+    /// <summary>Under "It printed" on a request that needs attention.</summary>
+    public static string PrintedCaption(JobSummary j) => IsPaid(j)
+        ? "The pages are there. The customer collects them. It is already paid."
+        : "The pages are there. The customer collects them and pays.";
+
+    /// <summary>Under "It did not print" on a request that needs attention.</summary>
+    public static string DidNotPrintCaption(JobSummary j) =>
+        "Nothing usable came out. The request is closed and the customer is told it failed."
+        + (!IsPaid(j) ? "" : IsUpi(j) ? " You return the money to the customer." : " The payment is refunded to the customer.");
+
+    /// <summary>The server refused an answer because the request is not in a state for it any more.</summary>
+    public static string NoLongerPossible(bool paid) => paid
+        ? "That request has changed: the customer may have cancelled it, it was already answered, or its payment is being refunded. Nothing was changed."
+        : "That request has changed: the customer may have cancelled it, or it was already answered. Nothing was changed.";
 
     private static string Fold(string s) => new(s.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
 
