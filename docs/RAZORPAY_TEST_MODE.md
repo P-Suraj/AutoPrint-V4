@@ -70,3 +70,19 @@ WhatsApp prepaid needs Meta's webhook to reach this PC (`scripts/whatsapp_local.
 - If maintenance does not run (Vercel: the scheduler calls `/v1/internal/maintenance`; the shop's poll also runs it), "expired" and "refunded" messages wait for the next run.
 - A prepaid WhatsApp customer who taps Confirm twice gets "Already sent to the shop" for the second tap, although the shop has it only after payment.
 - Android app 1.0.0 (not yet published) cannot pay; the build after it can (G-57). A 1.0.0 user at a prepaid shop would see a job waiting with no pay button until it expires.
+
+## Vercel PREVIEW test (proposed by the founder 8 Dec; plan written, waiting for the founder's OK; nothing pushed)
+
+Why: Razorpay delivered no webhook at all to the free quick tunnel (8 Dec, see the status file). A preview deployment of `wip/2026-12-08-razorpay` gets a real `*.vercel.app` address. Production, `main` and the live database are not touched.
+
+Facts checked 8 Dec (read-only): the Vercel project has **no Preview-scoped variables at all** (`vercel env ls preview`: none); `scripts/set_vercel_env.py` only ever writes Production. So a preview gets ONLY what is added for it: no live database, no live storage, no WhatsApp (routes answer 404). The site deploys from GitHub by itself (HANDOVER), so pushing the branch makes a preview.
+
+Plan, in order:
+1. Founder: fix `.env` line 17 (RAZORPAY_KEY_SECRET with RAZORPAY_WEBHOOK_SECRET glued on; still unsaved at 18:10).
+2. Founder: new free Supabase project (Postgres + Storage for the preview only); private bucket `print-documents`; copy the transaction pooler URI (port 6543), the project URL and the secret key.
+3. Founder: Vercel > Settings > Deployment Protection > Protection Bypass for Automation: create the secret (preview URLs are behind Vercel login by default, which would refuse Razorpay). Availability on Hobby not verified.
+4. Preview-scoped variables for branch `wip/2026-12-08-razorpay` only (list in the final report of 8 Dec / below).
+5. Push the branch (founder's OK first), read the preview's branch address, set the two address variables, redeploy.
+6. Migrations onto the empty preview database through `/v1/internal/migrate`; test shop TST001 with online payments on and a test shop computer; founder updates the Razorpay webhook to the preview URL; order -> pay -> webhook -> reject -> refund webhook.
+
+Variables (Preview, branch `wip/2026-12-08-razorpay`): AUTOPRINT_V4_DATABASE_URL, AUTOPRINT_V4_SUPABASE_URL, AUTOPRINT_V4_SUPABASE_SECRET_KEY (all three from the NEW project, entered by the founder), AUTOPRINT_V4_STORAGE_BACKEND=supabase, AUTOPRINT_V4_STORAGE_BUCKET=print-documents, AUTOPRINT_V4_ENVIRONMENT=production, AUTOPRINT_V4_BACKGROUND_MAINTENANCE=false, AUTOPRINT_V4_MAINTENANCE_TOKEN (new, preview only), AUTOPRINT_V4_FINFLOW_BACKEND=razorpay, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, and after the first build AUTOPRINT_V4_WEB_BASE_URL and AUTOPRINT_V4_ALLOWED_ORIGINS = the preview's branch address (without WEB_BASE_URL the return page would be the LIVE site). Not set: every AUTOPRINT_V4_WHATSAPP_*, AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY.
