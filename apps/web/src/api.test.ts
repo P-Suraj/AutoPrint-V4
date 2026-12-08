@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, REQUEST_TIMEOUT_MS, UPLOAD_STALL_MS, api, uploadPdf } from "./api";
+import { ApiError, REQUEST_TIMEOUT_MS, UPLOAD_STALL_MS, api, leaveForPayment, shopApi, uploadPdf } from "./api";
 
 // A stand-in for the browser's upload object: the test decides what the network does.
 class FakeXhr {
@@ -91,5 +91,59 @@ describe("talking to the API", () => {
     const caught = api.getShop("TST001").catch((e: ApiError) => e);
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 10);
     expect(await caught).toMatchObject({ code: "network" });
+  });
+});
+
+describe("paying online", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const ID = "11111111-2222-3333-4444-555555555555";
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+  it("asks for the payment page with the order's secret and gives back its address", async () => {
+    const seen: Request[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (req: Request) => { seen.push(req); return json({ checkout_url: "https://pay.example/c/abc", pay_by: "2026-10-07T10:15:00Z" }); }));
+    await expect(api.payOrder(ID, "s3cret")).resolves.toMatchObject({ checkout_url: "https://pay.example/c/abc" });
+    expect(seen[0].method).toBe("POST");
+    expect(new URL(seen[0].url).pathname).toBe(`/v1/orders/${ID}/pay`);
+    expect(seen[0].headers.get("X-Order-Secret")).toBe("s3cret");
+  });
+
+  it("asks the server to check a payment, and passes on a refusal in the server's words", async () => {
+    const seen: Request[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (req: Request) => { seen.push(req); return json({ payment_status: "pending" }); }));
+    await expect(api.refreshPayment(ID, "s3cret")).resolves.toEqual({ payment_status: "pending" });
+    expect(new URL(seen[0].url).pathname).toBe(`/v1/orders/${ID}/payment/refresh`);
+    expect(seen[0].headers.get("X-Order-Secret")).toBe("s3cret");
+    vi.stubGlobal("fetch", vi.fn(async () => json({ error: { code: "payment_too_late", message: "The time to pay for this order is over." } }, 410)));
+    await expect(api.payOrder(ID, "s3cret")).rejects.toMatchObject({ code: "payment_too_late", status: 410, message: "The time to pay for this order is over." });
+  });
+
+  it("goes to the payment page as a whole-page move, and only to a web address", () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { assign });
+    leaveForPayment("https://pay.example/c/abc?x=1");
+    expect(assign).toHaveBeenCalledWith("https://pay.example/c/abc?x=1");
+    for (const bad of ["javascript:alert(1)", "/relative", "", "data:text/html,x"]) expect(() => leaveForPayment(bad)).toThrow(ApiError);
+    expect(assign).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the shop's UPI ID with the shop key, gives back the settings, and passes on a refusal in the server's words", async () => {
+    const seen: Request[] = [];
+    const bodies: unknown[] = [];
+    const answer = { shop_code: "TST001", shop_name: "Test Shop", payment_rail: "upi_direct", upi_id: "ravi@okaxis", upi_payee_name: "Ravi Prints", payments_available: true, auto_available: false };
+    vi.stubGlobal("fetch", vi.fn(async (req: Request) => { seen.push(req); bodies.push(await req.clone().json()); return json(answer); }));
+    await expect(shopApi.setUpi("k".repeat(64), { upi_id: "ravi@okaxis", payee_name: "Ravi Prints" })).resolves.toMatchObject({ upi_id: "ravi@okaxis", payment_rail: "upi_direct", auto_available: false });
+    expect(seen[0].method).toBe("POST");
+    expect(new URL(seen[0].url).pathname).toBe("/v1/shop/payments/upi");
+    expect(seen[0].headers.get("X-Shop-Key")).toBe("k".repeat(64));
+    expect(bodies[0]).toEqual({ upi_id: "ravi@okaxis", payee_name: "Ravi Prints" });
+    for (const [code, status, message] of [
+      ["invalid_upi_id", 422, "That UPI ID does not look right. It looks like name@bank."],
+      ["payments_unavailable", 503, "Online payment is not available right now. Please try again shortly."],
+      ["rate_limited", 429, "Too many requests. Please wait a moment."],
+    ] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => json({ error: { code, message } }, status)));
+      await expect(shopApi.setUpi("k".repeat(64), { upi_id: "x", payee_name: "y" })).rejects.toMatchObject({ code, status, message });
+    }
   });
 });

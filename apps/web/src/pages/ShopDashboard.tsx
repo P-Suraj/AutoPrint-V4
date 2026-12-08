@@ -315,6 +315,14 @@ function Dashboard({ shopKey: key, onSignOut }: { shopKey: string; onSignOut: ()
 // name@bank, the same rule as the API and the database (0024)
 const UPI_ID = /^[a-z0-9][a-z0-9._-]{1,255}@[a-z][a-z0-9]{1,63}$/;
 
+// What the server says about how this shop is paid online (Razorpay, H-35). The founder links a shop first
+// (ap_remote.py payments); only then can the shopkeeper switch "Customers pay online first" on.
+type PaySetup = { available: boolean; canSetUp: boolean; autoAvailable: boolean };
+const NO_PAY: PaySetup = { available: false, canSetUp: false, autoAvailable: false };
+const paySetup = (s: Schemas["ShopSettings"]): PaySetup => ({
+  available: !!s.payments_available, canSetUp: !!s.payments_can_be_set_up, autoAvailable: !!s.auto_available,
+});
+
 // What the shopkeeper decides: the shop's name, whether it prints in colour, and its prices. It loads by itself and
 // fails by itself: if this panel cannot load, the rest of the dashboard still works.
 function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSaved: (name: string) => void; onExpired: () => void }) {
@@ -326,6 +334,12 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
   const [upiLink, setUpiLink] = useState(false);
   const [form, setForm] = useState<PriceForm>(emptyForm);
   const [hasPrices, setHasPrices] = useState(true);
+  // Online payment: possible once the shop has a way to be paid (`canPay`): its own UPI ID, typed in the block below,
+  // or a verified payment account. `pay` is what the server last said about that; the two choices are the form's own.
+  const [pay, setPay] = useState<PaySetup>(NO_PAY);
+  const canPay = pay.available;
+  const [online, setOnline] = useState(false);
+  const [auto, setAuto] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -334,6 +348,9 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
     setName(s.shop_name); setColour(s.color_enabled);
     setUpiId(s.upi_id ?? ""); setUpiLink(s.upi_link_enabled);
     setHasPrices(!!(s.bw && s.color));
+    const on = s.payments_available && s.online_payments;
+    // printing by itself exists only with online payments that are confirmed without a person
+    setPay(paySetup(s)); setOnline(on); setAuto(on && s.auto_available && s.print_mode === "auto");
     setForm(s.bw && s.color ? tablesToForm(s.bw, s.color) : emptyForm());
   }, []);
 
@@ -361,8 +378,10 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
     if (upiLink && !upi) { setError("Enter your UPI ID to switch on the pay link."); return; }
     setError(null); setSaved(false); setBusy(true);
     try {
+      // A shop not linked for online payment sends nothing about it: the server keeps what it has.
+      const payments = canPay ? { online_payments: online, print_mode: online && auto && pay.autoAvailable ? "auto" as const : "manual" as const } : {};
       const s = await shopApi.saveSettings(shopKey, { shop_name: shopName, color_enabled: colour, bw: tables.bw, color: tables.color,
-                                                         upi_id: upi, upi_link_enabled: upiLink && !!upi });
+                                                         upi_id: upi, upi_link_enabled: upiLink && !!upi, ...payments });
       show(s); onSaved(s.shop_name); setSaved(true);
     } catch (e) {
       if (e instanceof ApiError && e.code === "unauthorized") onExpired();
@@ -370,6 +389,9 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
         : e instanceof ApiError && e.code === "invalid_request" ? "Check your UPI ID (like name@bank) and try again." : msg(e));
     } finally { setBusy(false); }
   }
+
+  // The UPI block: offered when the server can take a UPI ID, and kept (with its check) whenever one is saved.
+  // A shop on a verified payment account has nothing to type here.
 
   return (
     <section className="card rise">
@@ -408,6 +430,23 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
               <span className="field-note">{upiLink
                 ? "After a customer confirms on WhatsApp, they also get a link to pay you the price by UPI, with their pickup code in the note. Paying that way is optional; AutoPrint does not check it, so look in your UPI app."
                 : "Customers pay at the counter."}</span>
+            </div>
+          </div>
+          <div className="settings-top">
+            <div className="field">
+              <Segmented label="Customers pay online first" value={online ? "on" : "off"} disabled={!canPay}
+                         onChange={(v) => { touched(); setOnline(v === "on"); if (v === "off") setAuto(false); }}
+                         options={[{ value: "off", label: "Off: pay at the counter" }, { value: "on", label: "On" }]} />
+              <span className="field-note">{!canPay ? "Online payment is not set up for your shop yet. Ask AutoPrint to switch it on."
+                : online ? "Customers pay online (UPI, card or netbanking, through Razorpay) before the request reaches you. You see only paid requests. If you reject one, or it fails, the customer gets the money back automatically."
+                : "Customers pay you at the counter, as now."}</span>
+            </div>
+            <div className="field">
+              <Segmented label="Print mode" value={auto ? "auto" : "manual"} disabled={!online || !pay.autoAvailable} onChange={(v) => { touched(); setAuto(v === "auto"); }}
+                         options={[{ value: "manual", label: "I approve every request" }, { value: "auto", label: "Print by itself once paid" }]} />
+              <span className="field-note">{!online ? "Printing by itself is possible only when customers pay online first."
+                : auto ? "A paid request prints without anyone pressing Approve, so keep the printer ready."
+                : "Nothing prints until you press Approve."}</span>
             </div>
           </div>
 

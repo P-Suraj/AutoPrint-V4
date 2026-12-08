@@ -83,6 +83,20 @@ TEXT_HELD = "Got your PDF. Which shop? Send the code from the poster (like ABC12
 TEXT_NOT_PDF = "We can only print PDF files. Please send your file as a PDF."
 TEXT_SENT = "Sent to *{shop}*. Your code is *{code}*: show it and pay at the counter."
 TEXT_PAY_LINK = "Or pay {amount} now by UPI: {link}"      # only when the shop switched the UPI link on (H-33)
+# Shops where customers pay online first (H-35, Razorpay test mode). The order reaches the shop only once paid.
+TEXT_PREPAID = ("Pay {amount} to send your print to *{shop}*: {link}\n"
+                "Your code is *{code}*. The link works for 20 minutes. The shop gets your print as soon as you have paid.")
+TEXT_PREPAID_FAILED = ("We couldn't open the payment just now, so nothing was sent to *{shop}*. "
+                       "Please send your PDF again in a few minutes.")
+PREPAID_TEXTS = {   # sent by the API when something changes, while the number is kept (H-37)
+    "paid": "Paid {amount}. Your print is now with *{shop}*. Your code is *{code}*: show it when you collect.",
+    "expired": "Your payment link for *{shop}* has expired, so nothing was sent and no money was taken. "
+               "Send your PDF again to start over.",
+    "refunded": "Your print at *{shop}* (code *{code}*) was not made, so {amount} has been refunded to you. "
+                "It can take 5 to 7 working days to show in your account.",
+    "refund_failed": "Your print at *{shop}* (code *{code}*) was not made, but the automatic refund of {amount} did not go "
+                     "through. Please reply to this message and we will return your money.",
+}
 TEXT_ALREADY = "Already sent to *{shop}*. Your code is *{code}*."
 TEXT_CHANGE = "Type your settings, for example: 2 copies colour both sides pages 1-5"
 TEXT_UNDERSTOOD = "Here is what we understood:"
@@ -632,22 +646,32 @@ def _plan_settings(rate_row, wanted: Caption, page_count: int):
     return rate_id, item, price.amount_paise, wanted.color and not color
 
 
-# (rate card id or NULL, rules, colour enabled, shop name) of one shop by code
-_RATE_SQL = ("SELECT r.id, r.rules, s.color_enabled, s.name FROM ap.shops s "
+def prepaid_message(say: str, *, shop: str, code: str, amount_paise: Optional[int]) -> str:
+    return PREPAID_TEXTS[say].format(shop=shop, code=code, amount=format_rupees(amount_paise or 0))
+
+
+# customers pay online first at this shop (0026; false on a database without it)
+_PREPAID_SQL = ("COALESCE((to_jsonb(s)->>'online_payments')::boolean AND to_jsonb(s)->>'finflow_merchant_id' IS NOT NULL "
+                "AND to_jsonb(s)->>'payment_rail' IS NOT NULL, false)")
+# (rate card id or NULL, rules, colour enabled, shop name, customers pay online first) of one shop by code
+_RATE_SQL = (f"SELECT r.id, r.rules, s.color_enabled, s.name, {_PREPAID_SQL} FROM ap.shops s "
              "LEFT JOIN ap.rate_cards r ON r.shop_id = s.id AND r.retired_at IS NULL WHERE s.code = %s")
 
 
 def draft_summary(shop_name: str, file_name: Optional[str], page_count: int, item: dict, total_paise: int,
-                  bw_only: bool) -> str:
+                  bw_only: bool, prepaid_total: Optional[int] = None) -> str:
     """The settings summary sent with the Confirm / Change / Cancel buttons (at most 1024 characters)."""
     name = (clean_text(file_name, 80) or "Your PDF").replace("*", "")
     copies = item["copies"]
+    price = (f"Price: {format_rupees(total_paise)}, pay at the counter" if prepaid_total is None else
+             f"Price: {format_rupees(prepaid_total)} ({format_rupees(total_paise)} + "
+             f"{format_rupees(prepaid_total - total_paise)} online payment fee), pay online after you tap Confirm")
     lines = [f"*{name}* ({page_count} page{'' if page_count == 1 else 's'})",
              f"Shop: *{shop_name}*",
              f"{copies} cop{'y' if copies == 1 else 'ies'}, {'colour' if item['color'] else 'black and white'}, "
              f"{'both sides' if item['duplex'] else 'one side'}, "
              f"{('pages ' + item['page_range']) if item['page_range'] else 'all pages'}",
-             f"Price: {format_rupees(total_paise)}, pay at the counter"]
+             price]
     if bw_only:
         lines.append("This shop prints black and white only.")
     return "\n".join(lines)[:1024]
@@ -657,6 +681,10 @@ class Intake:
     def __init__(self, db: Database, storage, waker, limiter_secret: str, max_upload_bytes: int, pay_base_url: str = ""):
         self.db, self.storage, self.waker = db, storage, waker
         self.pay_base_url = pay_base_url
+        # Razorpay prepaid orders (H-35): set by the API when the razorpay backend is on. prepaid(order_id, number,
+        # channel_id) opens the payment and answers (link, price, total with fee) or None.
+        self.prepaid: Optional[Callable[[str, Optional[str], str], Optional[tuple[str, int, int]]]] = None
+        self.fee_bps: Optional[int] = None
         self.secret = limiter_secret
         self.max_bytes = max_upload_bytes
 
@@ -911,7 +939,8 @@ class Intake:
         self.storage.write(key, data)
         self.db.one("SELECT ap.intake_draft_stored(%s)", (res["draft_id"],))
         p.draft_id = str(res["draft_id"])
-        p.summary = draft_summary(shop_row[3], msg.file_name, info.page_count, item, total, bw_only)
+        p.summary = draft_summary(shop_row[3], msg.file_name, info.page_count, item, total, bw_only,
+                                  self._prepaid_total(shop_row, total))
 
     def _changing(self, channel_id: str, sender: str) -> Optional[str]:
         """This sender's most recent draft waiting for typed settings, or None."""
@@ -938,7 +967,7 @@ class Intake:
              clean_text(body, NOTE_CHARS, keep_newlines=True), draft_id))
         if not done:
             return Reply(TEXT_EXPIRED)
-        summary = draft_summary(shop_row[3], row[1], row[0], item, total, bw_only)
+        summary = draft_summary(shop_row[3], row[1], row[0], item, total, bw_only, self._prepaid_total(shop_row, total))
         return Reply(TEXT_UNDERSTOOD + "\n" + summary, draft_id=draft_id, context=row[2])
 
     def tap(self, channel_id: str, message_id: str, sender_ref: Optional[str], button_id: Optional[str]) -> Outcome:
@@ -953,7 +982,7 @@ class Intake:
             if not m or not sender:
                 replies = [Reply(TEXT_EXPIRED)]
             elif action == "confirm":
-                replies = self._confirm(channel_id, sender, m.group(2))
+                replies = self._confirm(channel_id, sender, m.group(2), sender_ref)
             elif action == "change":
                 replies = self._change(channel_id, sender, m.group(2))
             else:
@@ -979,7 +1008,14 @@ class Intake:
             return Reply(TEXT_ALREADY.format(shop=row[2], code=row[3]))
         return Reply(TEXT_EXPIRED)
 
-    def _confirm(self, channel_id: str, sender: str, draft_id: str) -> list[Reply]:
+    def _prepaid_total(self, shop_row, total: int) -> Optional[int]:
+        """The price with the online-payment fee when this shop's customers pay online first, else None."""
+        if self.fee_bps is None or total <= 0 or len(shop_row) < 5 or not shop_row[4]:
+            return None
+        from app.razorpay import with_fee
+        return with_fee(total, self.fee_bps)
+
+    def _confirm(self, channel_id: str, sender: str, draft_id: str, number: Optional[str] = None) -> list[Reply]:
         """One transaction: the UPDATE moves the draft pending|changing -> confirmed (it locks the row, so a second tap
         waits and then finds it confirmed), then the order is made from the stored object exactly as for a held file
         (create order, register and finalize the document, quote with the draft's settings, submit). Any refusal rolls
@@ -1010,11 +1046,12 @@ class Intake:
             self._ok(_fn(cur, "finalize_document", doc["document_id"], sha, size, pages))
             quote = _fn(cur, "create_quote", order_id, [{"document_id": str(doc["document_id"]), **item}], total, rate_id)
             self._ok(quote)
-            self._ok(_fn(cur, "submit_order", order_id, quote["quote_id"]))
+            submitted = _fn(cur, "submit_order", order_id, quote["quote_id"])
+            self._ok(submitted)
             cur.execute("UPDATE ap.intake_drafts SET order_id = %s WHERE id = %s", (order_id, draft_id))
             cur.execute("UPDATE ap.intake_messages SET result = 'accepted', order_id = %s WHERE channel_id = %s AND message_id = %s",
                         (order_id, channel_id, mid))
-            return code, shop_row[3], res["short_code"], str(order_id), total
+            return code, shop_row[3], res["short_code"], str(order_id), total, submitted.get("payment_mode") == "finflow"
 
         try:
             out = self.db.transaction(work)
@@ -1023,6 +1060,19 @@ class Intake:
             return [Reply(CONFIRM_FAILED.get(exc.reason, TEXT_CONFIRM_FAILED).format(shop=seen.get("shop", "The shop")))]
         if out is None:
             return [self._state_reply(channel_id, sender, draft_id)]
+        if out[5]:
+            # Customers pay online first (H-35): the jobs wait for the payment and the shop sees nothing yet. Without a
+            # way to take the payment the order is cancelled there and then, never left waiting.
+            opened = self.prepaid(out[3], number, channel_id) if self.prepaid else None
+            if opened is None:
+                if not self.prepaid:
+                    try:
+                        self.db.call("cancel_order", out[3])
+                    except Exception as exc:
+                        log.error("prepaid order could not be cancelled: %s", type(exc).__name__)
+                return [Reply(TEXT_PREPAID_FAILED.format(shop=out[1]))]
+            log.info("intake whatsapp confirmed, waiting for payment")
+            return [Reply(TEXT_PREPAID.format(amount=format_rupees(opened[2]), shop=out[1], code=out[2], link=opened[0]))]
         self.waker.send(out[0])
         log.info("intake whatsapp confirmed")
         text = TEXT_SENT.format(shop=out[1], code=out[2])
@@ -1150,7 +1200,8 @@ class Intake:
                 cur.execute("DELETE FROM ap.intake_held WHERE id = %s", (hid,))       # the object now belongs to the draft
                 cur.execute("UPDATE ap.intake_messages SET result = 'draft', reason = 'routed_after_hold' "
                             "WHERE channel_id = %s AND message_id = %s", (channel_id, mid))
-                return "draft", Reply(draft_summary(shop_row[3], fname, pages, item, total, bw_only), draft_id=str(made[0]),
+                return "draft", Reply(draft_summary(shop_row[3], fname, pages, item, total, bw_only,
+                                                    self._prepaid_total(shop_row, total)), draft_id=str(made[0]),
                                       context=mid)
             if not self._hit(self._shop_bucket(shop_code), SHOP_LIMIT):
                 raise Ignore("rate_limited")

@@ -42,9 +42,11 @@ public class OrchestratorTests
     }
 
     [Fact]
-    public async Task Unknown_printer_fails_cleanly_before_anything_is_sent()
+    public async Task A_printer_removed_just_after_the_claim_fails_cleanly_before_anything_is_sent()
     {
-        using var rig = new Rig(printer: "No Such Printer");
+        // a printer that is missing beforehand is never claimed for (NoClaimWithoutPrinterTests); this is the moment between
+        using var rig = new Rig();
+        rig.Api.OnClaim = () => rig.Spooler.Printers.Clear();
         var res = await rig.Orchestrator.RunOnceAsync(default);
         Assert.Equal(RunKind.Failed, res.Kind);
         Assert.Equal("printer_not_found", res.Reason);

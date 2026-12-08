@@ -60,7 +60,24 @@ export const api = {
   getOrder: (orderId: string, secret: string) =>
     call(() => client.GET("/v1/orders/{order_id}", { params: { path: { order_id: orderId }, header: { "x-order-secret": secret } } })),
   payInfo: (orderId: string) => call(() => client.GET("/v1/pay/{order_id}", { params: { path: { order_id: orderId } } })),
+  // Online payment. The answer of `payOrder` is the address of the payment page; asking twice continues the same payment.
+  payOrder: (orderId: string, secret: string) =>
+    call(() => client.POST("/v1/orders/{order_id}/pay", { params: { path: { order_id: orderId }, header: { "x-order-secret": secret } } })),
+  // The server asks the payment service itself. Only its answer, never the fact of coming back, means "paid".
+  refreshPayment: (orderId: string, secret: string) =>
+    call(() => client.POST("/v1/orders/{order_id}/payment/refresh", { params: { path: { order_id: orderId }, header: { "x-order-secret": secret } } })),
 };
+
+/**
+ * Leaves this site for the payment page: a whole-page move, so no payment script ever runs inside our page.
+ * Only a web address is followed; anything else the server might send (a script address, a relative path) is refused.
+ */
+export function leaveForPayment(url: string): void {
+  let to: URL | null = null;
+  try { to = new URL(url); } catch { /* not an address at all */ }
+  if (!to || (to.protocol !== "https:" && to.protocol !== "http:")) throw new ApiError("bad_checkout_url", "Could not open the payment page. Please try again.");
+  window.location.assign(to.href);
+}
 
 /**
  * Upload the PDF with a raw PUT to the signed URL.
@@ -104,6 +121,9 @@ export const shopApi = {
   settings: (key: string) => call(() => client.GET("/v1/shop/settings", { params: { header: { "x-shop-key": key } } })),
   saveSettings: (key: string, body: Schemas["ShopSettingsUpdate"]) =>
     call(() => client.POST("/v1/shop/settings", { params: { header: { "x-shop-key": key } }, body })),
+  // The shop's own UPI ID, typed once (or changed). That is the whole set-up for being paid by UPI; the answer is the full settings.
+  setUpi: (key: string, body: Schemas["ShopUpiSetup"]) =>
+    call(() => client.POST("/v1/shop/payments/upi", { params: { header: { "x-shop-key": key } }, body })),
 };
 
 // ---- sign-in by email (no key needed: these two calls are how a shopkeeper gets one)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import json
 import logging
 import re
@@ -17,15 +18,16 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import Optional
-from uuid import UUID, uuid4
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 import psycopg2
-from fastapi import APIRouter, FastAPI, Header, Request, Response
+from fastapi import APIRouter, BackgroundTasks, FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from app import schemas as s
@@ -36,6 +38,8 @@ from app import intake as ik
 from app import upi
 from app.upi import UPI_ID_RE
 from app.errors import CATALOG, SQL_RESULT_MAP, SQL_SUCCESS
+from app.finflow import DEAD, UPI_ID, FakeFinFlow, FinFlow, FinFlowError, Intent, OffFinFlow, make_finflow, verify_signature
+from app import razorpay as rzp
 from app.pdf_validation import PdfRejected, validate_pdf
 from app.pricing import PricingError, price_job, validate_rules
 from app.settings import Settings, load_settings
@@ -53,6 +57,17 @@ ERR = {400: {"model": s.ErrorResponse}, 401: {"model": s.ErrorResponse}, 404: {"
 
 CAN_CANCEL_JOB_STATES = {"awaiting_approval", "approved"}
 REPORT_STATEMENT_TIMEOUT_MS = 25_000     # founder reports read many rows; still under the host's 30 s request limit
+# Whether shop "s" prints in colour. Read through to_jsonb so the statement also runs on a database without
+# migration 0020 (no such column yet): there every shop prints in colour, as before.
+COLOR_ENABLED = "COALESCE((to_jsonb(s)->>'color_enabled')::boolean, true)"
+# Whether shop "s" is paid online before it prints: switched on, and its own payment account linked. Read the same
+# way, so the statement also runs on a database without migration 0026: there no shop takes payment online.
+ONLINE_PAYMENTS = "COALESCE((to_jsonb(s)->>'online_payments')::boolean AND to_jsonb(s)->>'finflow_merchant_id' IS NOT NULL, false)"
+# Idempotency keys sent to the payment service are made from our own ids with this fixed namespace, so asking
+# again for the same payment attempt or the same refund always sends the same key.
+PAYMENT_KEYS = UUID("6f1d3c52-8a0e-5b7b-9d55-41f0a6c2e9b1")
+WEBHOOK_MAX_AGE = timedelta(hours=24)      # wide: the payment service sends the same body again when it retries
+WEBHOOK_MAX_AHEAD = timedelta(minutes=5)
 
 
 class ApiException(Exception):
@@ -68,6 +83,61 @@ def check(result: dict) -> dict:
     raise ApiException(SQL_RESULT_MAP.get(code, "internal_error"))
 
 
+def as_uuid(value: Any) -> Optional[UUID]:
+    try:
+        return UUID(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def as_paise(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2 ** 31 else None
+
+
+def as_text(value: Any, longest: int = 200) -> Optional[str]:
+    """A value from the payment service as text the database can store, or None. What is None can never match our
+    own record, so the SQL function then refuses it as a mismatch instead of failing on it."""
+    if not isinstance(value, str) or not 0 < len(value) <= longest:
+        return None
+    try:
+        check_text(value)
+    except InvalidText:
+        return None
+    return value
+
+
+def as_time(value: Any) -> Optional[datetime]:
+    """occurred_at of a payment message: ISO text (a time with no zone is taken as UTC) or seconds since 1970."""
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return datetime.fromtimestamp(value, timezone.utc)
+        when = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except (ValueError, OverflowError, OSError):
+        return None
+    return when if when is None or when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+CHECKOUT_STYLE = ("body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#f4f4f1;color:#1c1c1a}"
+                  "main{max-width:22rem;margin:0 auto;padding:2rem 1.25rem}"
+                  ".test{background:#1c1c1a;color:#fff;font-weight:600;letter-spacing:.04em;padding:.5rem .75rem;border-radius:.5rem;text-align:center}"
+                  "h1{font-size:2.25rem;margin:1.5rem 0 .25rem}p{margin:.25rem 0 1.5rem;color:#55554f}"
+                  "button{display:block;width:100%;font:inherit;font-weight:600;padding:.9rem;margin:.75rem 0;border-radius:.6rem;"
+                  "border:1px solid #1c1c1a;background:#1c1c1a;color:#fff}button.quiet{background:transparent;color:#1c1c1a}"
+                  "a{color:inherit}")
+
+
+def checkout_page(amount_paise: int, body: str) -> HTMLResponse:
+    """The page of the pretend payment service. Self-contained: no script, no outside file. Its own content rule
+    names no form target on purpose, so the two buttons may post here and be sent on to the website, which is on
+    another address."""
+    page = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex\">"
+            f"<title>Test payment</title><style>{CHECKOUT_STYLE}</style></head><body><main>"
+            "<div class=\"test\">TEST PAYMENT, no real money</div>"
+            f"<h1>Rs {amount_paise // 100}.{amount_paise % 100:02d}</h1>{body}</main></body></html>")
+    return HTMLResponse(page, headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+
+
 def make_storage(settings: Settings) -> Storage:
     if settings.storage_backend == "local":
         return LocalStorage(settings.local_storage_dir, settings.public_base_url, settings.signing_key,
@@ -76,16 +146,60 @@ def make_storage(settings: Settings) -> Storage:
                            settings.upload_url_ttl_seconds, settings.download_url_ttl_seconds)
 
 
-def run_maintenance_once(db: Database, storage: Storage) -> dict:
+def run_maintenance_once(db: Database, storage: Storage, finflow: Optional[FinFlow] = None) -> dict:
     """Idempotent and safe to run from several callers at once. Called every minute by the API process, by the
     scheduled workflow, and directly by tests."""
     swept = db.call("sweep")
     deleted, failed = delete_due_documents(db, storage)
+    try:
+        refunds_sent, refunds_failed = send_pending_refunds(db, finflow)
+    except Exception as exc:                         # refunds are tried again on the next run; the rest is done
+        refunds_sent, refunds_failed = 0, 0
+        log.error("sending refunds failed: %s", type(exc).__name__)
     held_expired, held_failed = ik.expire_held(db, storage)
     drafts_expired, drafts_failed = ik.expire_drafts(db, storage)
     return {**swept, "documents_deleted": deleted, "documents_failed": failed,
             "held_expired": held_expired, "held_failed": held_failed,
-            "drafts_expired": drafts_expired, "drafts_failed": drafts_failed}
+            "drafts_expired": drafts_expired, "drafts_failed": drafts_failed,
+            "refunds_sent": refunds_sent, "refunds_failed": refunds_failed}
+
+
+def send_pending_refunds(db: Database, finflow: Optional[FinFlow], limit: int = 10) -> tuple[int, int]:
+    """Asks the payment service for every refund the database has decided on and not yet sent. Returns (sent, failed).
+
+    Does nothing at all while online payment is switched off: no statement, no call. The key and the cancellation
+    id are made from our refund id, so asking twice (two callers at once, or again after a lost answer) can never
+    refund twice. A refund that cannot be sent is counted, logged by its id only, and tried again on the next run
+    (the database gives up after 30 tries and leaves it to a person); it must not stop the ones behind it.
+
+    The payment service may answer "manual" (a shop paid straight to its own UPI ID): it has only written down that
+    the shop owes the money. That is recorded as a refund the service did not complete, which the customer, the
+    shopkeeper and the founder report already see as "a person must settle this"."""
+    if finflow is None or isinstance(finflow, OffFinFlow):
+        return 0, 0
+    sent = failed = 0
+    for refund_id, payment_ref, amount_paise, reason in db.rows(
+            "SELECT refund_id, payment_ref, amount_paise, reason FROM ap.refunds_to_send(%s)", (limit,)):
+        try:
+            try:
+                refund = finflow.create_refund(idempotency_key=str(uuid5(PAYMENT_KEYS, f"refund:{refund_id}")), payment_id=payment_ref,
+                                               cancellation_id=str(refund_id), amount_paise=amount_paise, reason=reason)
+                ref = refund.id
+            except Exception as exc:
+                refund = ref = None
+                log.error("could not send refund %s: %s", refund_id, type(exc).__name__)
+            db.call("refund_sent", refund_id, ref)
+            if refund is not None and refund.status == "manual":
+                db.call("refund_result", f"manual:{refund_id}", ref, refund_id, False)
+            elif refund is not None and refund.status in ("processed", "failed"):      # Razorpay knew at once
+                db.call("refund_result", f"sent:{refund_id}", ref, refund_id, refund.status == "processed")
+            sent, failed = sent + (ref is not None), failed + (ref is None)
+        except Exception as exc:
+            failed += 1
+            log.error("could not record refund %s: %s", refund_id, type(exc).__name__)
+    if isinstance(finflow, FakeFinFlow) and not finflow.hold:
+        finflow.flush()                              # the pretend service confirms its refunds at once
+    return sent, failed
 
 
 def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tuple[int, int]:
@@ -108,7 +222,7 @@ def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tu
 
 
 def create_app(settings: Optional[Settings] = None, *, contract_only: bool = False, email_auth: Optional[EmailAuth] = None,
-               waker: Optional[Waker] = None, intake_transport=None) -> FastAPI:
+               waker: Optional[Waker] = None, intake_transport=None, finflow: Optional[FinFlow] = None) -> FastAPI:
     """contract_only builds the routes without a database; used to export contracts/openapi.json.
     intake_transport (tests): an httpx transport that answers the WhatsApp media requests and the replies (POST
     /{phone_number_id}/messages) instead of the network."""
@@ -131,6 +245,18 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if settings.whatsapp_enabled:
             media = ik.WhatsAppMedia(settings.whatsapp_access_token, transport=intake_transport)
             replier = ik.WhatsAppSender(settings.whatsapp_access_token, transport=intake_transport)
+        finflow = finflow or make_finflow(settings)
+    payments_on = finflow is not None and not isinstance(finflow, OffFinFlow)     # False: nothing is ever sent to it
+    razorpay_on = isinstance(finflow, rzp.RazorpayFinFlow)
+    contacts: Optional[rzp.ContactBox] = None
+    if razorpay_on:
+        def paid_payment(link_id: str) -> Optional[tuple[str, int, int]]:
+            row = db.one("SELECT payment_id, amount_paise, base_paise FROM ap.razorpay_payments WHERE link_id = %s", (link_id,))
+            return (row[0], row[1], row[2]) if row else None
+        finflow.lookup = paid_payment
+        contacts = rzp.ContactBox(settings.contact_secret)
+    if intake is not None and razorpay_on:
+        intake.fee_bps = settings.razorpay_fee_bps
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -139,7 +265,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             def loop():
                 while not stop.wait(settings.maintenance_interval_seconds):
                     try:
-                        run_maintenance_once(db, storage)
+                        run_maintenance_once(db, storage, finflow)
+                        prepaid_tell()
                     except Exception:
                         log.exception("maintenance failed")
             thread = threading.Thread(target=loop, name="maintenance", daemon=True)
@@ -225,6 +352,247 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if found is None or str(found) != str(order_id):
             raise ApiException("order_not_found")          # same answer for "wrong secret" and "no such order"
 
+    def refunds_soon(background: BackgroundTasks) -> None:
+        """After a reject, a "did not print" or a cancel: ask the payment service for the refund as soon as the answer
+        has gone out, so the shopkeeper and the customer see "refund in progress" without waiting for the next
+        maintenance run. Best effort: it cannot fail or slow the request, and whatever it does not manage the
+        maintenance run sends. Nothing at all while online payment is off."""
+        if payments_on:
+            background.add_task(refunds_now)
+
+    def refunds_now() -> None:
+        try:
+            send_pending_refunds(db, finflow)
+        except Exception as exc:
+            log.error("sending refunds failed: %s", type(exc).__name__)
+
+    def confirm_now(payment_ref: str) -> None:
+        """The shopkeeper approved a request whose customer said "paid by UPI": that was the confirmation, and the
+        database has it. The payment service is told after the answer has gone out. Best effort: it cannot fail or
+        slow the approval, and printing does not wait for it."""
+        try:
+            finflow.confirm_intent(payment_ref)
+            if isinstance(finflow, FakeFinFlow) and not finflow.hold:
+                finflow.flush()                               # the pretend service's "captured" message, as a real one
+        except Exception as exc:
+            log.error("could not tell the payment service about a confirmed payment: %s", type(exc).__name__)
+
+    def record_intent(intent: Intent) -> None:
+        """Writes down what the payment service itself answered when we read a payment from it: captured, claimed by
+        the customer ("I have paid", which only puts the request in front of the shopkeeper), or ended without money. Every value comes from that answer, never from the browser (decision P-4), and the SQL function
+        decides whether it is the payment we asked for. The event id is made from the payment's id, so reading the
+        same payment again changes nothing."""
+        if intent.environment != settings.finflow_environment:
+            log.error("payment mismatch: a payment from the other environment was not used")
+            return
+        if razorpay_on and intent.status == "captured":
+            # H-35: with Razorpay a payment is confirmed ONLY by its signed webhook, never by reading the link back
+            return
+        if intent.status == "captured":
+            db.call("payment_captured", f"read:{intent.id}:captured", intent.id, as_uuid(intent.order_id), as_uuid(intent.quote_id),
+                    as_paise(intent.amount_paise), as_text(intent.currency), as_text(intent.merchant_id))
+        elif intent.status == "claimed":
+            db.call("payment_claimed", f"read:{intent.id}:claimed", intent.id)
+        elif intent.status in DEAD:
+            db.call("payment_failed", f"read:{intent.id}:failed", intent.id)
+
+    def finflow_event(raw: bytes, signature: str, header_event_id: str) -> int:
+        """One message from the payment service. Returns the HTTP status to answer with. The HTTP route and the
+        pretend service's own delivery both come through here, so a test message is checked exactly like a real one.
+
+        The steps of docs/PAYMENTS_DESIGN.md section 5.2, in order. 401: not from the payment service, nothing else
+        happens. 400: the header names another message, or the message is too old or from the future. 503: about a
+        payment whose reference we have not written down yet, send it again. 200: everything else, including what
+        was understood and deliberately not used. The body, the signature and the secret are never logged."""
+        if not verify_signature(settings.finflow_secret, raw, signature):
+            log.warning("payment message refused: wrong or missing signature")
+            return 401
+        try:
+            body = json.loads(raw)
+            payload = body["payload"]
+            event_id, event_type, when = as_text(body["event_id"]), as_text(body["event_type"]), as_time(body["occurred_at"])
+            if not isinstance(payload, dict) or event_id is None or event_type is None or when is None:
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            log.warning("payment message ignored: malformed")       # it will never get better: do not ask for it again
+            return 200
+        now = datetime.now(timezone.utc)
+        if header_event_id != event_id or not now - WEBHOOK_MAX_AGE <= when <= now + WEBHOOK_MAX_AHEAD:
+            log.warning("payment message refused: wrong event id header or outside the time window (%s)", event_type)
+            return 400
+        environment = payload.get("environment")
+        # FinFlow's refund messages differ between emitters and may not name the environment; a payment message must
+        if environment != settings.finflow_environment and not (environment is None and event_type.startswith("refund.")):
+            log.error("payment mismatch: a message from the other environment was not used (%s)", event_type)
+            return 200
+        payment_ref = as_text(payload.get("payment_id"), 100)
+        if event_type == "payment.captured" and payment_ref:
+            res = db.call("payment_captured", event_id, payment_ref, as_uuid(payload.get("external_order_id")),
+                          as_uuid(payload.get("external_quote_id")), as_paise(payload.get("amount_paise")),
+                          as_text(payload.get("currency")), as_text(payload.get("merchant_id")))
+        elif event_type == "payment.claimed" and payment_ref:
+            # the customer says they paid by UPI: proof of nothing. The request now reaches the shopkeeper, who decides
+            res = db.call("payment_claimed", event_id, payment_ref)
+        elif event_type in ("payment.failed", "payment.expired", "payment.voided") and payment_ref:
+            res = db.call("payment_failed", event_id, payment_ref)
+        elif event_type in ("refund.succeeded", "refund.failed"):
+            # found by the payment service's reference, or by our own refund id, which we sent as the cancellation id
+            refund_ref, ours = as_text(payload.get("refund_id"), 100), as_uuid(payload.get("external_cancellation_id"))
+            if refund_ref is None and ours is None:
+                return 200
+            res = db.call("refund_result", event_id, refund_ref, ours, event_type == "refund.succeeded")
+        else:
+            return 200                                        # a kind of message we do not act on
+        if res.get("mismatch"):
+            log.error("payment mismatch: a confirmation did not match our record and was not used")
+        return 503 if res.get("result") == "try_again" else 200
+
+    def open_payment(order_id: UUID, started: dict, return_url: Optional[str] = None) -> tuple[str, str]:
+        """Opens (or continues) the payment of a sent order at the payment service and answers (page to pay on,
+        pay by). `started` is ap.payment_start's answer. Raises ApiException when it cannot."""
+        shop_name = (db.one("SELECT s.name FROM ap.orders o JOIN ap.shops s ON s.id = o.shop_id WHERE o.id = %s",
+                            (order_id,)) or ("the shop",))[0]
+        back = return_url or f"{settings.web_base_url}/o/{order_id}?from=payment"
+        for last_try in (False, True):
+            check(started)
+            # The key is made from the payment and the attempt number, so asking again for the same attempt reaches
+            # the same payment at the payment service. The hash stands for exactly what was priced.
+            quote = {"quote_id": started["quote_id"], "amount_paise": started["amount_paise"], "items": started["quote_items"]}
+            try:
+                if razorpay_on and started.get("external_ref"):
+                    # this attempt already has its link: Razorpay refuses a second one with the same reference
+                    intent = finflow.get_intent(started["external_ref"])
+                else:
+                    intent = finflow.create_intent(
+                        idempotency_key=str(uuid5(PAYMENT_KEYS, f"payment:{started['payment_id']}:{started['attempt']}")),
+                        order_id=str(order_id), quote_id=started["quote_id"],
+                        quote_hash=hashlib.sha256(json.dumps(quote, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+                        merchant_id=started["merchant_id"], amount_paise=started["amount_paise"],
+                        expires_at=datetime.fromisoformat(started["pay_by"]), return_url=back,
+                        label=started.get("short_code"), shop_name=shop_name)
+            except FinFlowError:
+                # nothing was changed that stops a later try: the attempt stays open and the same key is sent again
+                log.error("the payment service could not open a payment")
+                raise ApiException("payments_unavailable") from None
+            check(db.call("payment_attach", order_id, started["attempt"], intent.id))
+            if intent.status == "created":
+                if not intent.checkout_url:                   # nowhere to send the customer (FinFlow gap FF-1)
+                    log.error("the payment service gave no page to pay on")
+                    raise ApiException("payments_unavailable")
+                return intent.checkout_url, started["pay_by"]
+            # This attempt has already moved on at the payment service and its message has not reached us yet. Write
+            # that down, then start once more: a failed attempt gets a new one, a paid order answers
+            # "payment_not_needed", one the customer already called paid answers "payment_too_late".
+            record_intent(intent)
+            if not last_try:
+                started = db.call("payment_start", order_id, settings.agent_online_seconds)
+        raise ApiException("payments_unavailable")
+
+    # ------------------------------------------------------------ Razorpay (H-35, test mode): prepaid WhatsApp orders
+    def start_prepaid(order_id: str, number: Optional[str], channel_id: str) -> Optional[tuple[str, int, int]]:
+        """Called by WhatsApp Confirm for a shop where customers pay online first. Opens the Payment Link, keeps the
+        customer's number encrypted until the order ends (H-37), and answers (link, price, total with fee). Any
+        failure cancels the order, so nothing waits for a payment that cannot be made, and answers None."""
+        try:
+            started = db.call("payment_start", order_id, settings.agent_online_seconds)
+            back = f"https://wa.me/{settings.public_whatsapp_number}" if settings.public_whatsapp_number else settings.web_base_url
+            url, _ = open_payment(UUID(order_id), started, return_url=back)
+            if number and contacts is not None:
+                pnid = db.one("SELECT external_id FROM ap.intake_channels WHERE id = %s", (channel_id,))
+                if pnid and pnid[0]:
+                    db.one("INSERT INTO ap.prepaid_contacts (order_id, phone_number_id, number_enc) VALUES (%s, %s, %s) "
+                           "ON CONFLICT (order_id) DO NOTHING RETURNING 1", (order_id, pnid[0], contacts.seal(number, order_id)))
+            base = int(started["amount_paise"])
+            return url, base, rzp.with_fee(base, settings.razorpay_fee_bps)
+        except Exception as exc:
+            log.error("prepaid order could not open a payment: %s", type(exc).__name__)
+            try:
+                db.call("cancel_order", UUID(order_id))
+            except Exception as exc2:
+                log.error("prepaid order could not be cancelled: %s", type(exc2).__name__)
+            return None
+
+    def prepaid_tell(limit: int = 20) -> int:
+        """Tells prepaid WhatsApp customers what changed (paid, link expired, refunded) and erases their number once
+        the order is over (H-37). A message is marked as told before it is sent, so two runs never send it twice;
+        one that fails to send is not tried again (the customer can still write to us). Returns messages sent."""
+        if not razorpay_on:
+            return 0
+        sent = 0
+        for order_id, pnid, sealed, say, shop, code, paise, erase in db.rows(
+                "SELECT order_id, phone_number_id, number_enc, say, shop_name, short_code, amount_paise, erase "
+                "FROM ap.prepaid_contacts_due(%s)", (limit,)):
+            if say and replier is not None:
+                claimed = db.one("UPDATE ap.prepaid_contacts SET told = array_append(told, %s) WHERE order_id = %s "
+                                 "AND NOT %s = ANY(told) RETURNING 1", (say, order_id, say))
+                number = contacts.open(sealed, str(order_id)) if claimed and contacts else None
+                if number:
+                    text = ik.prepaid_message(say, shop=shop, code=code, amount_paise=paise)
+                    sent += bool(replier.send(pnid, number, ik.Reply(text)))
+            if erase:
+                db.one("DELETE FROM ap.prepaid_contacts WHERE order_id = %s RETURNING 1", (order_id,))
+        return sent
+
+    def prepaid_tell_soon(background: BackgroundTasks) -> None:
+        if razorpay_on:
+            background.add_task(lambda: _quietly(prepaid_tell))
+
+    def _quietly(fn) -> None:
+        try:
+            fn()
+        except Exception as exc:
+            log.error("prepaid messages failed: %s", type(exc).__name__)
+
+    if intake is not None and razorpay_on:
+        intake.prepaid = start_prepaid
+
+    def razorpay_event(raw: bytes, signature: str, header_event_id: str) -> tuple[int, Optional[str]]:
+        """One Razorpay webhook. Answers (HTTP status, shop code to wake or None). 401: bad signature, nothing else
+        happens. 503: about a link we have not written down yet, Razorpay sends it again. 200: everything else.
+        Every action is keyed by Razorpay's event id (x-razorpay-event-id) through ap.payment_events, so a
+        duplicate changes nothing: no second job, no second refund. The body is never logged."""
+        if not rzp.valid_signature(settings.razorpay_webhook_secret, raw, signature):
+            log.warning("razorpay message refused: wrong or missing signature")
+            return 401, None
+        try:
+            body = json.loads(raw)
+            ev = rzp.parse_webhook(body) if isinstance(body, dict) else None
+        except ValueError:
+            log.warning("razorpay message ignored: malformed")
+            return 200, None
+        if ev is None:
+            return 200, None
+        event_id = as_text(header_event_id, 150) or ("body:" + hashlib.sha256(raw).hexdigest())
+        event_id = "rzp:" + event_id
+        if ev.kind == "paid":
+            expected = rzp.with_fee(ev.base_paise or 0, settings.razorpay_fee_bps)
+            fair = ev.payment_id and ev.amount_paise == expected and ev.currency == "INR" and ev.base_paise
+            if fair:
+                db.one("INSERT INTO ap.razorpay_payments (link_id, payment_id, amount_paise, base_paise) VALUES (%s, %s, %s, %s) "
+                       "ON CONFLICT DO NOTHING RETURNING 1", (ev.link_id, ev.payment_id, ev.amount_paise, ev.base_paise))
+            # an unfair payment (amount or currency not what we asked) is passed on with no amount: the database
+            # records a mismatch and nothing prints; a person looks at it
+            res = db.call("payment_captured", event_id, ev.link_id, as_uuid(ev.order_id), as_uuid(ev.quote_id),
+                          ev.base_paise if fair else None, "INR" if fair else ev.currency, as_text(ev.merchant))
+            if res.get("mismatch"):
+                log.error("payment mismatch: a Razorpay payment did not match our record and was not used")
+            shop = None
+            if res.get("applied"):
+                row = db.one("SELECT s.code FROM ap.payment_attempts pa JOIN ap.payments p ON p.id = pa.payment_id "
+                             "JOIN ap.orders o ON o.id = p.order_id JOIN ap.shops s ON s.id = o.shop_id WHERE pa.external_ref = %s",
+                             (ev.link_id,))
+                shop = row[0] if row else None
+            return (503 if res.get("result") == "try_again" else 200), shop
+        if ev.kind == "failed":
+            res = db.call("payment_failed", event_id, ev.link_id)
+            return (503 if res.get("result") == "try_again" else 200), None
+        if ev.kind in ("refund_ok", "refund_failed"):
+            if ev.refund_id is None and ev.our_refund_id is None:
+                return 200, None
+            db.call("refund_result", event_id, ev.refund_id, as_uuid(ev.our_refund_id), ev.kind == "refund_ok")
+            return 200, None
+        return 200, None
+
     customer = APIRouter(prefix="/v1", tags=["customer"], responses=ERR)
     agent = APIRouter(prefix="/v1/agent", tags=["shop-agent"], responses=ERR)
 
@@ -234,12 +602,13 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         code = shop_code.strip().upper()
         row = db.one(                                         # one round trip: the shop and whether a computer is online
             "SELECT s.name, s.is_active, EXISTS (SELECT 1 FROM ap.devices d WHERE d.shop_id = s.id AND d.status = 'active' "
-            "AND d.last_seen_at > now() - make_interval(secs => %s)), s.color_enabled FROM ap.shops s WHERE s.code = %s",
-            (settings.agent_online_seconds, code))
+            f"AND d.last_seen_at > now() - make_interval(secs => %s)), {COLOR_ENABLED}, {ONLINE_PAYMENTS} "
+            "FROM ap.shops s WHERE s.code = %s", (settings.agent_online_seconds, code))
         if row is None:
             raise ApiException("shop_not_found")
         return s.ShopPublic(code=code, name=row[0], accepting_orders=bool(row[1]), agent_online=bool(row[2]),
-                            color_available=bool(row[3]), whatsapp_number=settings.public_whatsapp_number)
+                            color_available=bool(row[3]), online_payments=bool(row[4]),
+                            whatsapp_number=settings.public_whatsapp_number)
 
     @customer.get("/shops/{shop_code}/rates", response_model=s.RateCardPublic, operation_id="getShopRates")
     def get_rates(shop_code: str, response: Response):
@@ -449,10 +818,75 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                                      payment_mode=res["payment_mode"], payment_status=res["payment_status"],
                                      amount_paise=res["amount_paise"])       # ap.submit_order answers with the payment (0019)
 
+    @customer.post("/orders/{order_id}/pay", response_model=s.PayResponse, operation_id="payOrder")
+    def pay_order(order_id: UUID, request: Request, x_order_secret: str = Header(...)):
+        """Starts (or continues) the online payment of a sent order and answers with the page to pay on. Safe to
+        call again: the same payment is continued, never a second one."""
+        # One round trip: the limit (30 per 10 minutes per address), the secret, then the start of the payment, which
+        # is not attempted while this API has no payment service.
+        gate = ("SELECT CASE WHEN ap.rate_hit(%s, 600, 30) IS NOT TRUE THEN jsonb_build_object('refused', 'rate_limited') "
+                "WHEN ap.order_for_secret(%s) IS DISTINCT FROM %s THEN jsonb_build_object('refused', 'order_not_found') ")
+        params = (limit_bucket(request, "pay"), sha256_hex(x_order_secret), order_id)
+        if payments_on:
+            row = in_one_trip(gate + "ELSE ap.payment_start(%s, %s) END", params + (order_id, settings.agent_online_seconds))
+        else:
+            row = in_one_trip(gate + "ELSE jsonb_build_object('refused', 'payments_unavailable') END", params)
+        if row is None:                                       # the steps one by one
+            limit(request, "pay", 30, 600)
+            authorize_order(order_id, x_order_secret)
+            if not payments_on:
+                raise ApiException("payments_unavailable")
+            started = db.call("payment_start", order_id, settings.agent_online_seconds)
+        elif "refused" in row[0]:
+            raise ApiException(row[0]["refused"])
+        else:
+            started = row[0]
+        url, pay_by = open_payment(order_id, started)
+        return s.PayResponse(checkout_url=url, pay_by=pay_by)
+
+
+    @customer.post("/orders/{order_id}/payment/refresh", response_model=s.PaymentRefreshResponse, operation_id="refreshPayment")
+    def refresh_payment(order_id: UUID, request: Request, x_order_secret: str = Header(...)):
+        """The customer is back from the payment page and no confirmation has arrived yet: the server asks the
+        payment service itself. The browser's word is never used (decision P-4)."""
+        # One round trip: the limit (20 per 10 minutes per order), the secret, then the payment as we know it.
+        read = "(SELECT jsonb_build_object('mode', p.mode, 'status', p.status, 'ref', p.external_ref) FROM ap.payments p WHERE p.order_id = %s)"
+        row = in_one_trip(
+            "SELECT CASE WHEN ap.rate_hit(%s, 600, 20) IS NOT TRUE THEN jsonb_build_object('refused', 'rate_limited') "
+            "WHEN ap.order_for_secret(%s) IS DISTINCT FROM %s THEN jsonb_build_object('refused', 'order_not_found') "
+            f"ELSE {read} END",
+            (limit_bucket(request, "pay-refresh", str(order_id), False), sha256_hex(x_order_secret), order_id, order_id))
+        if row is None:                                       # the steps one by one
+            limit(request, "pay-refresh", 20, 600, scope=str(order_id), by_address=False)
+            authorize_order(order_id, x_order_secret)
+            pay = db.one(f"SELECT {read}", (order_id,))[0]
+        else:
+            pay = row[0]
+        if pay is None:                                       # not sent to the shop yet: there is no payment
+            raise ApiException("payment_not_needed")
+        if "refused" in pay:
+            raise ApiException(pay["refused"])
+        # "failed" is asked about too: an order that ran out of time may still have been paid, and then the money
+        # has to be found so that it can go back
+        # Razorpay (H-35): only the signed webhook confirms a payment, so refresh answers what the database knows
+        if payments_on and not razorpay_on and pay["mode"] == "finflow" and pay["status"] in ("pending", "failed") and pay["ref"]:
+            try:
+                record_intent(finflow.get_intent(pay["ref"]))
+                pay = db.one(f"SELECT {read}", (order_id,))[0]
+            except FinFlowError:                              # not the customer's problem: answer with what we know
+                log.error("the payment service could not be asked about a payment")
+        return s.PaymentRefreshResponse(payment_status=pay["status"])
+
     @customer.post("/orders/{order_id}/cancel", response_model=s.CancelOrderResponse, operation_id="cancelOrder")
-    def cancel_order(order_id: UUID, x_order_secret: str = Header(...)):
+    def cancel_order(order_id: UUID, background: BackgroundTasks, x_order_secret: str = Header(...)):
         authorize_order(order_id, x_order_secret)
-        check(db.call("cancel_order", order_id))
+        res = check(db.call("cancel_order", order_id))
+        if res.get("void_ref") and payments_on:               # a payment was still open: close it there too
+            try:
+                finflow.void_intent(res["void_ref"])
+            except Exception as exc:                          # money that still arrives for it is sent back (ap.payment_captured)
+                log.error("could not close the payment of a cancelled order: %s", type(exc).__name__)
+        refunds_soon(background)
         return s.CancelOrderResponse(order_id=order_id, status=s.OrderStatus.cancelled)
 
     @customer.get("/orders/{order_id}", response_model=s.OrderView, operation_id="getOrder")
@@ -465,8 +899,12 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             order_id=order_id, short_code=v["short_code"], shop_name=v["shop_name"], status=v["status"],
             approval_expires_at=v["approval_expires_at"], payment_mode=v["payment_mode"], payment_status=v["payment_status"],
             amount_paise=v["amount_paise"], can_cancel=v["can_cancel"],
+            # the payment keys come from migration 0026; a database without it answers as before
+            pay_by=v.get("pay_by"), refund_status=v.get("refund_status"), refund_paise=v.get("refund_paise") or 0,
+            payment_claimed=bool(v.get("payment_claimed")), payment_rail=v.get("payment_rail"),
             jobs=[s.OrderJobView(job_id=j["job_id"], document_name=j["document_name"], status=j["status"],
-                                 customer_message=CUSTOMER_MESSAGE[s.JobStatus(j["status"])]) for j in v["jobs"]])
+                                 customer_message=CUSTOMER_MESSAGE[s.JobStatus(j["status"])],
+                                 amount_paise=j.get("amount_paise"), refund_status=j.get("refund_status")) for j in v["jobs"]])
 
     # ------------------------------------------------------------ shop desktop app (X-Device-Id + X-Device-Secret)
     def device(x_device_id: UUID, x_device_secret: str) -> UUID:
@@ -508,6 +946,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 delete_due_documents(db, storage, limit=10)   # at most once a minute, a few objects
                 ik.expire_due(db, storage, limit=10)          # held WhatsApp files and drafts past their time (H-25, H-26):
                                                               # one cheap query, the expiry only when something is due
+                prepaid_tell(limit=10)                        # prepaid WhatsApp customers: paid, expired, refunded (H-37)
+                send_pending_refunds(db, finflow)             # nothing at all while online payment is off
             except Exception as exc:                          # cleanup is retried later; the shop's queue must still arrive
                 log.error("cleanup after poll failed: %s", type(exc).__name__)
         wake = waker.channel(res["shop_code"])
@@ -521,21 +961,28 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         return s.DocumentAccess(download_url=storage.create_download_url(res["object_key"]), sha256=res["sha256"], byte_size=res["bytes"])
 
     @agent.post("/jobs/{job_id}/approve", response_model=s.JobStatusResponse, operation_id="approveJob")
-    def approve(job_id: UUID, x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):
+    def approve(job_id: UUID, background: BackgroundTasks, x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):
         device(x_device_id, x_device_secret)
-        check(db.call("approve_job", job_id, x_device_id))
+        res = check(db.call("approve_job", job_id, x_device_id))
+        if res.get("confirm_ref") and payments_on:            # this approval confirmed a UPI payment: tell the service, later
+            background.add_task(confirm_now, res["confirm_ref"])
         return s.JobStatusResponse(job_id=job_id, status=s.JobStatus.approved)
 
     @agent.post("/jobs/{job_id}/reject", response_model=s.JobStatusResponse, operation_id="rejectJob")
-    def reject(job_id: UUID, body: s.RejectRequest, x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):
+    def reject(job_id: UUID, body: s.RejectRequest, background: BackgroundTasks,
+               x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):
         device(x_device_id, x_device_secret)
         check(db.call("reject_job", job_id, x_device_id, body.reason))
+        refunds_soon(background)
         return s.JobStatusResponse(job_id=job_id, status=s.JobStatus.rejected)
 
     @agent.post("/jobs/{job_id}/resolve", response_model=s.JobStatusResponse, operation_id="resolveJob")
-    def resolve(job_id: UUID, body: s.ResolveRequest, x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):
+    def resolve(job_id: UUID, body: s.ResolveRequest, background: BackgroundTasks,
+                x_device_id: UUID = Header(...), x_device_secret: str = Header(...)):
         device(x_device_id, x_device_secret)
         res = check(db.call("resolve_job", job_id, x_device_id, body.resolution.value, body.note))
+        if body.resolution == s.Resolution.failed:            # "did not print": a paid file's price goes back
+            refunds_soon(background)
         return s.JobStatusResponse(job_id=job_id, status=res["job_status"])
 
     @agent.post("/claim", response_model=s.ClaimResponse, operation_id="claimNextJob")
@@ -636,7 +1083,14 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                               rate_card_version=res.get("rate_card_version") if rules else None,
                               bw=s.RateTable(**rules["bw"]) if rules else None,
                               color=s.RateTable(**rules["color"]) if rules else None,
-                              upi_id=res.get("upi_id"), upi_link_enabled=bool(res.get("upi_link_enabled")))
+                              # from migration 0026. "Available" also needs this API to have a payment service:
+                              # without one the switch could only ever answer "payments_unavailable"
+                              payments_available=bool(res.get("payments_available")) and payments_on,
+                              online_payments=bool(res.get("online_payments")), print_mode=res.get("print_mode") or "manual",
+                              payment_rail=res.get("payment_rail"), upi_vpa=res.get("upi_vpa"),
+                              upi_id=res.get("upi_id"), upi_link_enabled=bool(res.get("upi_link_enabled")),
+                              upi_payee_name=res.get("upi_payee_name"), auto_available=bool(res.get("auto_available")),
+                              payments_can_be_set_up=payments_on)
 
     @shop.get("/settings", response_model=s.ShopSettings, operation_id="shopSettings")
     def shop_settings(x_shop_key: str = Header(...)):
@@ -664,7 +1118,41 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             if upi_id and not UPI_ID_RE.fullmatch(upi_id):
                 raise ApiException("invalid_request")
             check(db.call("shop_upi_update", sha256_hex(x_shop_key), upi_id, body.upi_link_enabled))
-        return shop_settings_view(check(db.call("shop_settings_update", sha256_hex(x_shop_key), name, body.color_enabled, rules)))
+        args = [sha256_hex(x_shop_key), name, body.color_enabled, rules]
+        if body.online_payments is not None or body.print_mode is not None:
+            # the two newer arguments are sent only when asked for, so every other change still works on a database
+            # without migration 0026
+            if body.online_payments and not payments_on:
+                raise ApiException("payments_unavailable")
+            args += [body.online_payments, body.print_mode.value if body.print_mode else None]
+        return shop_settings_view(check(db.call("shop_settings_update", *args)))
+
+    @shop.post("/payments/upi", response_model=s.ShopSettings, operation_id="shopSetUpi")
+    def shop_set_upi(body: s.ShopUpiSetup, request: Request, x_shop_key: str = Header(...)):
+        """The shopkeeper types the shop's UPI ID (or changes it). That is the whole set-up for being paid by UPI."""
+        # The payment service keeps the UPI ID that is used; the shop's record keeps what it accepted, to show back.
+        limit(request, "shop-upi", 10, 600)
+        if not payments_on:
+            raise ApiException("payments_unavailable")
+        upi, payee = body.upi_id.strip().lower(), body.payee_name.strip()
+        if not UPI_ID.fullmatch(upi):                         # refused here, before anything is sent anywhere
+            raise ApiException("invalid_upi_id")
+        if not payee:
+            raise ApiException("invalid_request")
+        key_hash = sha256_hex(x_shop_key)
+        mine = check(db.call("shop_settings", key_hash))
+        if not mine.get("shop_id"):                           # a database without the UPI part of migration 0026
+            raise ApiException("payments_unavailable")
+        try:
+            merchant = finflow.upsert_merchant(external_ref=str(mine["shop_id"]), display_name=mine["shop_name"],
+                                               upi_vpa=upi, upi_payee_name=payee)
+        except FinFlowError as exc:
+            if exc.code == "invalid_upi_id":
+                raise ApiException("invalid_upi_id") from None
+            log.error("the payment service could not set up a shop")
+            raise ApiException("payments_unavailable") from None
+        return shop_settings_view(check(db.call("shop_payment_setup", key_hash, merchant.id, merchant.rail,
+                                                merchant.upi_vpa or upi, merchant.upi_payee_name or payee)))
 
     @shop.get("/pair/{pair_code}", response_model=s.ShopPairLookup, operation_id="shopPairLookup")
     def shop_pair_lookup(pair_code: str, x_shop_key: str = Header(...)):
@@ -858,6 +1346,71 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 raise ApiException("document_not_found")
             return Response(content=data, media_type="application/pdf")
 
+    # ------------------------------------------------------------ the payment service's messages to us
+    if payments_on:                                           # with no payment service configured the route does not exist
+        @app.post("/v1/webhooks/finflow", include_in_schema=False)
+        async def finflow_webhook(request: Request):
+            """No customer or device credential: the signature over the raw bytes is the credential."""
+            declared = request.headers.get("content-length")
+            if declared is not None and declared.isdigit() and int(declared) > 65_536:
+                return Response(status_code=413)
+            raw = await request.body()
+            status = await run_in_threadpool(finflow_event, raw, request.headers.get("x-finflow-signature", ""),
+                                             request.headers.get("x-finflow-event-id", ""))
+            return Response(status_code=status, headers={"Retry-After": "30"} if status == 503 else None)
+
+    # ------------------------------------------------------------ Razorpay's messages to us (test mode)
+    if razorpay_on:
+        @app.post("/v1/webhooks/razorpay", include_in_schema=False)
+        async def razorpay_webhook(request: Request, background: BackgroundTasks):
+            """No credential but the signature over the raw bytes (X-Razorpay-Signature)."""
+            declared = request.headers.get("content-length")
+            if declared is not None and declared.isdigit() and int(declared) > 262_144:
+                return Response(status_code=413)
+            raw = await request.body()
+            status, shop = await run_in_threadpool(razorpay_event, raw, request.headers.get("x-razorpay-signature", ""),
+                                                   request.headers.get("x-razorpay-event-id", ""))
+            if shop:
+                waker.send(shop)                              # the paid request reaches the shop's computer now
+            if status == 200:
+                prepaid_tell_soon(background)
+            return Response(status_code=status, headers={"Retry-After": "30"} if status == 503 else None)
+
+    # ------------------------------------------------------------ development payment page (pretend backend only)
+    if isinstance(finflow, FakeFinFlow):
+        finflow.deliver = finflow_event
+
+        @app.get("/v1/dev-finflow/checkout/{intent_id}", include_in_schema=False)
+        def dev_checkout(intent_id: str):
+            try:
+                intent = finflow.get_intent(intent_id)
+            except FinFlowError:
+                raise ApiException("order_not_found") from None
+            back = html.escape(finflow.return_url(intent_id) or "", quote=True)
+            if intent.status != "created":
+                return checkout_page(intent.amount_paise, f"<p>This test payment is closed ({html.escape(intent.status)}).</p>"
+                                                          f"<p><a href=\"{back}\">Back to the order</a></p>")
+            here = f"/v1/dev-finflow/checkout/{html.escape(intent.id, quote=True)}"
+            if intent.rail == "upi_direct":                   # no money moves here: only the customer's word
+                return checkout_page(intent.amount_paise,
+                                     f"<p>Paying to {html.escape(finflow.paying_to(intent_id) or '')}. This page stands in for "
+                                     "the payment service while AutoPrint is being built.</p>"
+                                     f"<form method=\"post\" action=\"{here}/claimed\"><button>I have paid (test)</button></form>"
+                                     f"<p><a href=\"{back}\">Back to the order</a></p>")
+            return checkout_page(intent.amount_paise,
+                                 "<p>This page stands in for the payment service while AutoPrint is being built.</p>"
+                                 f"<form method=\"post\" action=\"{here}/pay\"><button>Pay (test)</button></form>"
+                                 f"<form method=\"post\" action=\"{here}/fail\"><button class=\"quiet\">Fail (test)</button></form>")
+
+        @app.post("/v1/dev-finflow/checkout/{intent_id}/{action}", include_in_schema=False)
+        def dev_checkout_act(intent_id: str, action: str):
+            back = finflow.return_url(intent_id)
+            if back is None or action not in ("pay", "fail", "claimed"):
+                raise ApiException("order_not_found")
+            {"pay": finflow.capture, "fail": finflow.fail, "claimed": finflow.claim}[action](intent_id)
+            finflow.flush()                                   # the message goes through the same code as a real one
+            return RedirectResponse(back, status_code=303)    # coming back proves nothing: the order page asks the server
+
     def require_maintenance_token(token: str) -> None:
         if not settings.maintenance_token or not hmac.compare_digest(
                 sha256_hex(token), sha256_hex(settings.maintenance_token)):
@@ -867,7 +1420,9 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
     def maintenance(x_maintenance_token: str = Header("")):
         """Called by a scheduler (free GitHub Actions cron) on hosts with no background thread."""
         require_maintenance_token(x_maintenance_token)
-        return run_maintenance_once(db, storage)
+        out = run_maintenance_once(db, storage, finflow)
+        out["prepaid_messages"] = prepaid_tell()
+        return out
 
     @app.post("/v1/internal/migrate", include_in_schema=False)
     def migrate(x_maintenance_token: str = Header("")):
@@ -971,7 +1526,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if not orders or which > len(orders):
             raise ApiException("order_not_found")
         ids = [orders[which - 1][0]]
-        live = db.one("SELECT count(*) FROM ap.jobs WHERE order_id = ANY(%s) AND status IN ('awaiting_approval', 'approved', 'printing')", (ids,))[0]
+        live = db.one("SELECT count(*) FROM ap.jobs WHERE order_id = ANY(%s) AND status::text IN "
+                      "('awaiting_payment', 'awaiting_approval', 'approved', 'printing')", (ids,))[0]
         if live:
             raise ApiException("not_actionable")
         # only this order's files; delete_after is set too, so the normal cleanup finishes the job if a delete fails here
@@ -1040,23 +1596,42 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
 
     @app.post("/v1/internal/shop-update", include_in_schema=False)
     def update_shop(body: dict, x_maintenance_token: str = Header("")):
-        """Founder tool: switch a shop on or off and/or rename it, in one transaction.
+        """Founder tool: switch a shop on or off, rename it, and/or set how it is paid, in one transaction.
 
         Off means: customers are told the shop is not taking orders, no new order can be started, and the shopkeeper's
         dashboard link stops working. The shop computer keeps showing and printing what was already sent. Nothing is
-        deleted, and switching back on restores everything. The change is written to the events table (no names)."""
+        deleted, and switching back on restores everything. The change is written to the events table (no names).
+
+        Payment (migration 0026): "finflow_merchant_id" links the shop's own payment account (null unlinks it, which
+        also switches online payments off and the print mode back to manual), "payment_rail" says how that account is
+        paid ("verified" when a link does not say; "upi_direct" for a shop paid straight to its UPI ID, which a
+        shopkeeper normally sets up himself on the dashboard), "online_payments" switches them on or off, "print_mode"
+        is "manual" or "auto". The rules are those of the database: online payments need a linked account, and "auto"
+        needs online payments on the verified rail. The account id is never written to the events table."""
         require_maintenance_token(x_maintenance_token)
         check_text(body)
         code = str(body.get("code", "")).strip().upper()
         active, name = body.get("is_active"), body.get("name")
+        relink, merchant = "finflow_merchant_id" in body, body.get("finflow_merchant_id")
+        online, mode, rail = body.get("online_payments"), body.get("print_mode"), body.get("payment_rail")
         if active is not None and not isinstance(active, bool):
             raise ApiException("invalid_request")
         if name is not None:
             name = str(name).strip()
             if not (1 <= len(name) <= 80) or "\x00" in name:
                 raise ApiException("invalid_request")
-        if active is None and name is None:
+        if merchant is not None:
+            if not isinstance(merchant, str) or not (1 <= len(merchant.strip()) <= 100):
+                raise ApiException("invalid_request")
+            merchant = merchant.strip()
+        if (online is not None and not isinstance(online, bool)) or mode not in (None, "manual", "auto") \
+                or rail not in (None, "upi_direct", "verified"):
             raise ApiException("invalid_request")
+        payment = relink or online is not None or mode is not None or rail is not None
+        if active is None and name is None and not payment:
+            raise ApiException("invalid_request")
+        if online and not payments_on:                        # customers would be asked to pay with nowhere to pay
+            raise ApiException("payments_unavailable")
 
         def work(cur):
             cur.execute("SELECT id, name, is_active FROM ap.shops WHERE code = %s FOR UPDATE", (code,))
@@ -1067,11 +1642,32 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             new_name = old_name if name is None else name
             new_active = old_active if active is None else active
             changed = {"renamed": new_name != old_name, "is_active_changed": new_active != old_active}
+            pay = {}
+            if payment:                                       # these columns are read only when asked for (no 0026, no columns)
+                cur.execute("SELECT finflow_merchant_id, online_payments, print_mode, payment_rail FROM ap.shops WHERE id = %s", (shop_id,))
+                old = cur.fetchone()
+                new_merchant = merchant if relink else old[0]
+                # a rail belongs to a linked account: a new link is "verified" unless it says otherwise, no link has none
+                new_rail = None if new_merchant is None else rail or (None if relink else old[3]) or "verified"
+                new_online = online if online is not None else bool(old[1] and new_merchant is not None)
+                new_mode = mode if mode is not None else (old[2] if new_online and new_rail == "verified" else "manual")
+                if (new_online and new_merchant is None) or (new_mode == "auto" and not (new_online and new_rail == "verified")) \
+                        or (rail is not None and new_merchant is None):
+                    raise ApiException("invalid_request")
+                pay = {"payments_linked": new_merchant is not None, "online_payments": new_online, "print_mode": new_mode,
+                       "payment_rail": new_rail}
+                changed["payments_changed"] = (new_merchant, new_online, new_mode, new_rail) != tuple(old)
             if any(changed.values()):
                 cur.execute("UPDATE ap.shops SET name = %s, is_active = %s WHERE id = %s", (new_name, new_active, shop_id))
+                if changed.get("payments_changed"):
+                    # the UPI ID shown back to the shopkeeper belongs to a upi_direct account only
+                    cur.execute("UPDATE ap.shops SET finflow_merchant_id = %s, online_payments = %s, print_mode = %s, payment_rail = %s, "
+                                "upi_vpa = CASE WHEN %s = 'upi_direct' THEN upi_vpa END, "
+                                "upi_payee_name = CASE WHEN %s = 'upi_direct' THEN upi_payee_name END WHERE id = %s",
+                                (new_merchant, new_online, new_mode, new_rail, new_rail, new_rail, shop_id))
                 cur.execute("SELECT ap.log_event('shop.updated', 'founder', NULL, %s, NULL, NULL, NULL, %s::jsonb)",
-                            (shop_id, json.dumps({**changed, "is_active": new_active})))
-            return {"code": code, "name": new_name, "is_active": new_active, **changed}
+                            (shop_id, json.dumps({**changed, "is_active": new_active, **pay})))
+            return {"code": code, "name": new_name, "is_active": new_active, **changed, **pay}
 
         return db.transaction(work)
 

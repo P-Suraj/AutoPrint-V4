@@ -16,7 +16,8 @@ function hostHeaders(): Record<string, string> {
 // (vercel.json), so the browser always calls same-origin /v1/... and never needs CORS or cookies.
 export default defineConfig({
   plugins: [react()],
-  server: { port: 5173, proxy: { "/v1": "http://127.0.0.1:8000" } },
+  // AP_API_PROXY: another local API (scripts/razorpay_local.py runs one on :8788)
+  server: { port: 5173, proxy: { "/v1": process.env.AP_API_PROXY ?? "http://127.0.0.1:8000" } },
   preview: { headers: hostHeaders() },
   // Every package the pages use is named, so the dev server prepares all of them before the first page is served.
   // Left to find them itself, it can meet pdf.js (loaded only when a file is chosen) or the QR code library late and

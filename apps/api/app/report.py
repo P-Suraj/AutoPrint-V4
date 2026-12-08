@@ -21,12 +21,19 @@ from app.db import Database
 OFFLINE_GAP_SECONDS = 900          # must match ap.touch_device (migration 0022; 120 s in 0011)
 MAX_WINDOW_HOURS = 24 * 90
 
+# A request to a shop that is paid online does not exist for the shop until it is paid (ap.agent_poll hides it), so
+# it is not a job "sent to the shop": one that waits for its payment is not waiting for the shopkeeper, and one that
+# was never paid did not expire because the shopkeeper was slow. Read through to_jsonb so the statement also runs on
+# a database without migration 0026 (no such column; no payment is online there).
+_SHOP_SAW_IT = ("NOT EXISTS (SELECT 1 FROM ap.payments p WHERE p.order_id = j.order_id AND p.mode = 'finflow' "
+                "AND to_jsonb(p)->>'paid_at' IS NULL)")
+
 # One shop's jobs created inside the window, the events of those jobs, and their print attempts.
 _JOBS = """
 WITH j AS (
   SELECT j.id, j.status::text AS status, j.attempt_count, j.created_at, j.updated_at, o.submitted_at
     FROM ap.jobs j JOIN ap.orders o ON o.id = j.order_id
-   WHERE j.shop_id = %(shop)s AND j.created_at > %(start)s),
+   WHERE j.shop_id = %(shop)s AND j.created_at > %(start)s AND """ + _SHOP_SAW_IT + """),
 ev AS (
   SELECT e.job_id,
          min(e.at) FILTER (WHERE e.type = 'job.approved') AS first_approved,
@@ -138,6 +145,23 @@ def offline_tracking(db: Database) -> Optional[Any]:
     return db.one("SELECT offline_tracked_since FROM ap.system_state")[0]
 
 
+def online_payments(db: Database, p: dict) -> Optional[dict]:
+    """Orders of the window that were to be paid online, and the refunds asked for in it. None when migration 0026
+    is not applied. A refund in "failed" was not completed by the payment service: a person has to settle it (on
+    the UPI rail that is every refund: the shopkeeper returns the money himself). "said paid, not confirmed": the
+    customer pressed "I have paid" and the shopkeeper has not approved, or rejected it."""
+    if not db.one("SELECT to_regclass('ap.refunds') IS NOT NULL")[0]:
+        return None
+    paid, not_paid, said = db.one("SELECT count(*) FILTER (WHERE p.paid_at IS NOT NULL), count(*) FILTER (WHERE p.paid_at IS NULL), "
+                                  "count(*) FILTER (WHERE p.paid_at IS NULL AND to_jsonb(p)->>'claimed_at' IS NOT NULL) "
+                                  "FROM ap.payments p JOIN ap.orders o ON o.id = p.order_id "
+                                  "WHERE o.shop_id = %(shop)s AND o.created_at > %(start)s AND p.mode = 'finflow'", p)
+    refunds = dict(db.rows("SELECT r.status, count(*) FROM ap.refunds r JOIN ap.orders o ON o.id = r.order_id "
+                           "WHERE o.shop_id = %(shop)s AND r.requested_at > %(start)s GROUP BY 1", p))
+    return {"orders_paid": paid, "orders_not_paid": not_paid, "orders_said_paid_not_confirmed": said, "refunds": refunds,
+            "refunds_a_person_must_settle": refunds.get("failed", 0)}
+
+
 def shop_report(db: Database, shop_code: str, hours: int, tz: str, online_seconds: int) -> Optional[dict]:
     hours = max(1, min(hours, MAX_WINDOW_HOURS))
     head = db.one("SELECT s.id, s.code, s.name, s.is_active, now(), now() - make_interval(hours => %s), "
@@ -147,7 +171,8 @@ def shop_report(db: Database, shop_code: str, hours: int, tz: str, online_second
     shop_id, code, name, is_active, now, start, first_job_at = head
     p = {"shop": shop_id, "start": start, "tz": tz, "online": online_seconds}
 
-    counts = dict(db.rows("SELECT status::text, count(*) FROM ap.jobs WHERE shop_id = %(shop)s AND created_at > %(start)s GROUP BY 1", p))
+    counts = dict(db.rows("SELECT j.status::text, count(*) FROM ap.jobs j WHERE j.shop_id = %(shop)s AND j.created_at > %(start)s "
+                          f"AND {_SHOP_SAW_IT} GROUP BY 1", p))
     orders = db.rows("SELECT status::text, submitted_at IS NOT NULL, count(*) FROM ap.orders "
                      "WHERE shop_id = %(shop)s AND created_at > %(start)s GROUP BY 1, 2", p)
     (submitted, attempted, completed, unaided, went_attention, retried, spooler_twice, printed_twice, unexplained,
@@ -212,6 +237,7 @@ def shop_report(db: Database, shop_code: str, hours: int, tz: str, online_second
             "success_rate": _rate(completed, attempted), "first_try_no_help_rate": _rate(unaided, attempted),
             "needs_attention_rate": _rate(went_attention, attempted),
         },
+        "online_payments": online_payments(db, p),
         "human_actions": {"jobs_resolved_by_hand": resolved_by_hand, "said_it_printed": said_printed,
                           "said_it_did_not_print": said_not_printed, "print_again": said_retry},
         "duplicates": {

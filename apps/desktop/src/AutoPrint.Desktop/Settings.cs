@@ -19,9 +19,14 @@ public sealed class Settings
 
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
+    /// <summary>False for a separate test copy (see LocalRun): only the installed app may put itself into Windows start-up,
+    /// or a build folder would take the installed app's place there.</summary>
+    public static bool RegistersStartup { get; set; } = true;
+
     /// <summary>Per-user, no administrator rights: one value under HKCU...\Run.</summary>
     public static void ApplyStartup(bool on)
     {
+        if (!RegistersStartup) return;
         try
         {
             using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey);

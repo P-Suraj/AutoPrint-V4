@@ -23,7 +23,7 @@
 <main>
 <article>
   <h1>Privacy policy</h1>
-  <p class="muted">AutoPrint · last updated 4 December 2026 (optional UPI pay link)</p>
+  <p class="muted">AutoPrint · last updated 8 December 2026 (AutoPrint Android app)</p>
 
   <p>AutoPrint passes the files you want printed to a print shop, and keeps as little about you as it can.</p>
 
@@ -31,7 +31,8 @@
   <ul>
     <li><strong>Your file</strong>, only until it is printed (see below).</li>
     <li><strong>Your print choices</strong>: copies, colour, sides, pages, the price, and the order's status and times.</li>
-    <li><strong>If you send the file by WhatsApp or another messaging service:</strong> your profile name, the last four digits of your number, the note you wrote with the file, and the shop code you chose, so the shop can tell whose print it is. We do not keep your full number: we use it only to answer the message you just sent. Your messages are read to find a shop code or print settings and are not kept.</li>
+    <li><strong>If you send the file by WhatsApp or another messaging service:</strong> your profile name, the last four digits of your number, the note you wrote with the file, and the shop code you chose, so the shop can tell whose print it is. We do not keep your full number: we use it only to answer the message you just sent (the one exception is an online-paid order, see "Paying online first"). Your messages are read to find a shop code or print settings and are not kept.</li>
+    <li><strong>If you pay online first:</strong> Razorpay's payment id, the refund id if there is one, and the amounts. Nothing more about the payment (see "Paying online first").</li>
   </ul>
   <p>We do not ask for your name, email or account, we do not show ads, and we do not sell or share your data. The shop you send to sees your file, your choices and the details above.</p>
 
@@ -48,11 +49,28 @@
   <p>Some shops let you pay them by UPI instead of at the counter. If yours does, after you confirm on WhatsApp we also send a link to a page that opens your UPI app with the shop's UPI ID, the price and your pickup code filled in. The payment goes straight from your UPI app to the shop: AutoPrint does not see, receive or record it, and does not know whether you paid. The shop sees your payment in its own UPI app as your bank shows it to them (usually your name). Paying at the counter is always possible.</p>
   <p>For shopkeepers: if you choose to, we keep your shop's UPI ID to show it on that page, until you remove it in your settings.</p>
 
+  <h2>Paying online first (optional, test mode)</h2>
+  <p>A shop can switch on "Customers pay online first". If it has, after you confirm you get a Razorpay payment link (UPI, card or netbanking) that shows the amount, the shop's name and your pickup code. The amount is the shop's price plus Razorpay's online payment fee (about 2.36%: 2% plus 18% GST), and we show it to you before you confirm. Your request reaches the shop only after Razorpay confirms the payment to us. The link expires after 20 minutes. If you do not pay, nothing is sent to the shop and no money is taken.</p>
+  <ul>
+    <li><strong>Razorpay</strong> (Razorpay Software Private Limited) processes the payment under its own privacy policy. AutoPrint never sees or stores your card, UPI or bank details. We keep only Razorpay's payment id, refund id and the amounts.</li>
+    <li><strong>WhatsApp orders paid online:</strong> we keep your full WhatsApp number, encrypted, until the order ends and for at most 24 hours. We use it only to send you "paid", "link expired" and "refunded" messages, then erase it. We go back to keeping only the last four digits and your name label.</li>
+    <li>Refunds are described in our <a href="refunds.html">refund policy</a>; the rules of use are in our <a href="terms.html">terms</a>.</li>
+  </ul>
+
+  <h2>The AutoPrint app for Android</h2>
+  <p>The app keeps the same data as the website and nothing more. It has no account and no advertising, analytics or tracking code.</p>
+  <ul>
+    <li><strong>Camera:</strong> used only when you tap "Scan the shop's sign", to read the QR code. No photo or video is saved or sent.</li>
+    <li><strong>Files:</strong> only the PDFs you choose in your phone's file picker are uploaded, to the shop you chose. The app cannot see your other files.</li>
+    <li><strong>On your phone:</strong> each order's private key is kept in your phone's secure storage so only your phone can open that order, and the app remembers your last few shops and orders. Uninstalling the app removes all of this.</li>
+    <li><strong>UPI:</strong> the "Pay by UPI" button opens your own UPI app, as described above. The app does not see or record the payment.</li>
+  </ul>
+
   <h2>Who handles the data</h2>
-  <p>The service runs on Vercel (website) and Supabase (database and file storage). Files sent by WhatsApp pass through Meta's WhatsApp Business Platform first, under Meta's own privacy policy.</p>
+  <p>The service runs on Vercel (website) and Supabase (database and file storage). Files sent by WhatsApp pass through Meta's WhatsApp Business Platform first, under Meta's own privacy policy. Online payments are handled by Razorpay Software Private Limited, under its own privacy policy.</p>
 
   <h2>WhatsApp messages</h2>
-  <p>When you message AutoPrint on WhatsApp, we reply to that message only: to confirm the shop, show your print settings and price, give you a pickup code and, if the shop allows it, a link to pay it by UPI. We do not send advertising, and we never message you first. To stop, simply stop messaging us.</p>
+  <p>When you message AutoPrint on WhatsApp, we reply to that message only: to confirm the shop, show your print settings and price, give you a pickup code and, if the shop allows it, a link to pay by UPI or online. If you pay online first, we also send short "paid", "link expired" and "refunded" messages about that order. We do not send advertising, and we never message you first (a message about an online payment is part of the order you started). To stop, simply stop messaging us.</p>
 
   <h2>Ask us to delete your data</h2>
   <p>Email <a href="mailto:psuraj1947@gmail.com?subject=AutoPrint%20data%20deletion">psuraj1947@gmail.com</a> with the subject "AutoPrint data deletion" and tell us:</p>
@@ -64,6 +82,8 @@
 
   <h2>Contact</h2>
   <p>Questions about this policy: <a href="mailto:psuraj1947@gmail.com">psuraj1947@gmail.com</a></p>
+  <p>Operated by [Founder to fill: registered business name and address].</p>
+  <p class="muted"><a href="terms.html">Terms</a> · <a href="refunds.html">Refunds</a> · <a href="privacy.html">Privacy</a></p>
 </article>
 </main>
 </body>

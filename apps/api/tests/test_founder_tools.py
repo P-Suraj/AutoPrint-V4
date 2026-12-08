@@ -257,3 +257,23 @@ def test_daily_report_and_all_shops_list_read_well_and_name_no_document(scripts,
 
     row = next(s for s in scripts.get("/v1/internal/shops", headers=TOKEN).json()["shops"] if s["code"] == shop.code)
     assert (row["jobs_today"], row["needs_attention"], row["computers"], row["rate_card_version"]) == (1, 1, 1, 1)
+
+
+def test_pilot_shops_are_created_once_and_their_links_go_to_a_file_not_the_screen(scripts, tmp_path, monkeypatch, capsys):
+    import random
+    import make_pilot_shops
+    monkeypatch.setattr(make_pilot_shops, "LINKS_FILE", tmp_path / "dist" / "PILOT_SHOP_LINKS.txt")
+    prefix = "".join(random.choices("ABCDEFGHJKLMNPQRSTUVWXYZ", k=3))
+    assert make_pilot_shops.main(["--prefix", prefix.lower(), "--count", "2"]) == 0
+    out = capsys.readouterr().out
+    text = make_pilot_shops.LINKS_FILE.read_text(encoding="utf-8")
+    keys = [line.split("#key=")[1] for line in text.splitlines() if "#key=" in line]
+    assert len(keys) == 2 and not any(k in out for k in keys) and f"/s/{prefix}002" in out
+    for k in keys:                                                  # each link opens its own dashboard
+        assert scripts.get("/v1/shop/me", headers={"X-Shop-Key": k}).status_code == 200
+    rows = {s["code"]: s for s in scripts.get("/v1/internal/shops", headers=TOKEN).json()["shops"]}
+    assert rows[f"{prefix}001"]["rate_card_version"] == 1 and rows[f"{prefix}002"]["name"] == "Pilot Shop 2"
+
+    assert make_pilot_shops.main(["--prefix", prefix, "--count", "2"]) == 0          # again: nothing new
+    assert capsys.readouterr().out.count("left alone") == 2
+    assert make_pilot_shops.LINKS_FILE.read_text(encoding="utf-8") == text

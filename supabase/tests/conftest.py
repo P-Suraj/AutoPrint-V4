@@ -3,7 +3,7 @@ import uuid
 
 import pytest
 
-from dbtools import Db, Shop, build_database, drop_database
+from dbtools import Db, PaidShop, Shop, build_database, drop_database
 
 
 @pytest.fixture(scope="session")
@@ -44,3 +44,15 @@ def shop(db):
 @pytest.fixture
 def make_shop(db):
     return lambda: Shop(db)
+
+
+@pytest.fixture
+def paid_shop(db):
+    """Factory: a shop with online payments on. paid_shop() is MANUAL, paid_shop("auto") prints by itself."""
+    return lambda mode="manual": PaidShop(db, mode)
+
+
+@pytest.fixture
+def upi_shop(db):
+    """A shop paid straight to its own UPI ID: the shopkeeper's approval confirms the payment."""
+    return PaidShop(db, "manual", "upi_direct")
