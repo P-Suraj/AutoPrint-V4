@@ -35,12 +35,11 @@ Never stored: card, UPI or bank details. Stored: Razorpay link id, payment id, r
 
 ## Try it on this PC (test mode; nothing deployed)
 
-1. Local database with migrations up to 0027 (as for the local demo, `docs/RUNBOOK.md`).
-2. Start the API with `AUTOPRINT_V4_FINFLOW_BACKEND=razorpay` and the three Razorpay values in the environment.
-3. `cloudflared tunnel --url http://127.0.0.1:8000` (free, no account); use the printed `https://....trycloudflare.com` address for the webhook. The address changes every time the tunnel restarts: edit the webhook then.
-4. Link a shop: `ap_remote.py payments ABC123 --link razorpay` then `--on` (against the local API).
-5. Order on the local website, press Pay, pay with Razorpay's test UPI / card, and watch the job reach the shop app; reject it and watch the refund.
+One script: `appspi\.venv\Scripts\python.exe scriptsazorpay_local.py` (serve). It builds a throwaway database on the local PostgreSQL (port 55432) with local file storage (never the live database or storage; no `AUTOPRINT_V4_*`/`RAZORPAY_*` value from the shell is passed on), creates test shop TST001 with "Customers pay online first" ON and one enrolled test shop computer, starts the API on port 8788 with the Razorpay test keys from `.env`, then `cloudflared tunnel --protocol http2 --edge-ip-version 4`. It checks `/health/ready` through the tunnel for up to 60 s; if that fails it prints "Tunnel doesn't work on this network. Switch to your phone's hotspot and run it again." and stops (no other workaround, founder 8 Dec). When it works it prints the webhook URL and the 5 events, re-checks the tunnel every 30 s and warns loudly if it drops, and prints every webhook (status only), every payment event (and whether it came from a Razorpay webhook) and every order state change. It never creates the webhook or uses an OTP: when the founder adds `RAZORPAY_WEBHOOK_SECRET` to `.env`, it notices and restarts the API with it (same address, same database). Ctrl+C drops everything.
+Walkthrough, in a second window: `... razorpay_local.py order` (1-page order, prints the Razorpay pay link and the amount with fee), pay it in the browser with Razorpay's test UPI or card, `... razorpay_local.py status` (is the job at the shop's computer? from which event?), `... razorpay_local.py reject` (the shop rejects; the refund is sent; status shows whether `refund.processed` came by webhook).
 WhatsApp prepaid needs Meta's webhook to reach this PC (`scripts/whatsapp_local.py`); not tried.
+
+**Runs:** 8 Dec 2026 on the founder's Wi-Fi: throwaway database, API and test shop came up (shop shows online payments = True); cloudflared gave no address within 60 s, so the script stopped with the hotspot message. No webhook, payment or refund yet.
 
 ## Razorpay facts used
 
