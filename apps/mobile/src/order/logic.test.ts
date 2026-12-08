@@ -2,7 +2,7 @@
 import { ApiError, type Schemas } from "../api";
 import {
   POLL_FAST_MS, POLL_MS, POLL_SLOW_AFTER_MS, POLL_SLOW_MS, RETRY_MAX_MS,
-  CANCEL_QUESTION, approvalLine, facts, headline, isFinal, isPassing, pollEvery, progress, retryEvery, type JobStatus, type Order,
+  CANCEL_QUESTION, approvalLine, facts, headline, isFinal, isPayUrl, payByLine, isPassing, pollEvery, progress, retryEvery, type JobStatus, type Order,
 } from "./logic";
 
 jest.mock("expo-file-system", () => ({ File: function MockFile() { /* not used here */ }, UploadTask: function MockUploadTask() { /* not used here */ } }));
@@ -11,7 +11,7 @@ const job = (status: JobStatus, extra: Partial<Schemas["OrderJobView"]> = {}): S
   ({ job_id: `j-${status}`, document_name: "notes.pdf", status, customer_message: status, ...extra });
 const order = (status: Order["status"], jobs: JobStatus[], extra: Partial<Order> = {}): Order => ({
   order_id: "11111111-2222-3333-4444-555555555555", short_code: "K7QD", shop_name: "Test Shop", status, approval_expires_at: null,
-  payment_mode: "pay_at_counter", payment_status: null, amount_paise: 600, can_cancel: false,
+  payment_mode: "pay_at_counter", payment_status: null, payment_claimed: false, refund_paise: 0, amount_paise: 600, can_cancel: false,
   jobs: jobs.map((s) => job(s)), ...extra,
 });
 
@@ -103,5 +103,28 @@ describe("cancelling and the shop's time", () => {
     expect(approvalLine(order("closed", ["awaiting_approval"], { approval_expires_at: at }))).toBeNull();
     expect(approvalLine(order("submitted", ["awaiting_approval"]))).toBeNull();
     expect(approvalLine(order("submitted", ["awaiting_approval"], { approval_expires_at: "nonsense" }))).toBeNull();
+  });
+});
+
+describe("paying online first", () => {
+  it("is honest while the payment is awaited: no code to say, nothing owed at the counter, no UPI link", () => {
+    const o = order("submitted", ["awaiting_payment"], { pay_by: "2026-12-08T10:30:00Z" });
+    expect(headline(o)).toEqual({ text: "Waiting for your payment", tone: "hold" });
+    const f = facts(o);
+    expect([f.awaitingPayment, f.sayCode, f.payAtCounter, f.canPay, f.live]).toEqual([true, false, null, false, true]);
+    expect(pollEvery(o, 0)).toBe(POLL_MS);
+  });
+  it("is not awaiting payment once the shop has it, or once the order has run out", () => {
+    expect(facts(order("submitted", ["awaiting_approval"])).awaitingPayment).toBe(false);
+    expect(facts(order("expired", ["expired"])).awaitingPayment).toBe(false);
+    expect(headline(order("expired", ["expired"])).text).toBe("Not printed");
+  });
+  it("opens only Razorpay payment pages", () => {
+    expect(["https://rzp.io/i/abc", "https://pages.razorpay.com/x", "https://RAZORPAY.com/p"].map(isPayUrl)).toEqual([true, true, true]);
+    expect(["http://rzp.io/i/abc", "https://evilrzp.io/i", "https://rzp.io.evil.com/i", "https://u:p@rzp.io/i", "upi://pay?pa=a@b", "javascript:1", "", null, "nonsense"].map(isPayUrl)).toEqual(Array(9).fill(false));
+  });
+  it("says when to pay by", () => {
+    expect(payByLine("2026-12-08T10:30:00Z")).toMatch(/^Pay before .+ or this request will be cancelled\.$/);
+    expect([payByLine(null), payByLine("nonsense")]).toEqual([null, null]);
   });
 });

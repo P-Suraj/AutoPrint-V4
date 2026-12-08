@@ -9,12 +9,13 @@ import { useMutation } from "@tanstack/react-query";
 import { api, errorMessage } from "../../src/api";
 import { forgetOrder, savedOrders } from "../../src/store";
 import { space, useTheme } from "../../src/theme";
-import { Button, Card, FadeInUp, Note, Screen, Skeleton, Text, TopBar, haptic } from "../../src/ui";
+import { Button, Card, FadeInUp, Note, Screen, Skeleton, Text, TopBar, formatMoney, haptic } from "../../src/ui";
 import { JobCard } from "../../src/order/JobCard";
 import { Ticket } from "../../src/order/Ticket";
 import { CANCEL_QUESTION, approvalLine, facts, headline, progress } from "../../src/order/logic";
 import { orderSecret } from "../../src/order/secret";
 import { useOrder } from "../../src/order/useOrder";
+import { OnlinePayCard } from "../../src/pay/OnlinePayCard";
 import { PayCard } from "../../src/pay/PayCard";
 
 function NotAvailable({ children }: { children: ReactNode }) {
@@ -105,6 +106,9 @@ export default function Order() {
           <JobCard status={j.status} message={j.customer_message} name={j.document_name} />
         </FadeInUp>
       ))}
+      {f.awaitingPayment && secret ? (
+        <OnlinePayCard orderId={orderId} secret={secret} amount={order.amount_paise ? formatMoney(order.amount_paise) : null} payBy={order.pay_by} refresh={refresh} />
+      ) : null}
       <PayCard orderId={orderId} enabled={f.canPay} />
 
       {approval || f.live ? (

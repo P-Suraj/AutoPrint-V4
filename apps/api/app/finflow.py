@@ -80,7 +80,8 @@ class Merchant:
 @dataclass(frozen=True)
 class Refund:
     """The answer to a refund request. status "accepted": the payment service sends the money back and tells us how
-    it went. "manual": it only wrote down that the shop owes this amount; a person returns it."""
+    it went. "manual": it only wrote down that the shop owes this amount; a person returns it. "processed" / "failed":
+    the service (Razorpay) already knows the outcome."""
     id: str
     status: str
 
@@ -88,7 +89,8 @@ class Refund:
 class FinFlow(Protocol):
     def upsert_merchant(self, *, external_ref: str, display_name: str, upi_vpa: str, upi_payee_name: str) -> Merchant: ...
     def create_intent(self, *, idempotency_key: str, order_id: str, quote_id: str, quote_hash: str, merchant_id: str,
-                      amount_paise: int, expires_at: datetime, return_url: str, label: Optional[str] = None) -> Intent: ...
+                      amount_paise: int, expires_at: datetime, return_url: str, label: Optional[str] = None,
+                      shop_name: str = "") -> Intent: ...
     def get_intent(self, intent_id: str) -> Intent: ...
     def void_intent(self, intent_id: str) -> None: ...
     def confirm_intent(self, intent_id: str) -> None: ...
@@ -196,7 +198,8 @@ class HttpFinFlow:
         return Merchant(id=merchant_id, rail=rail, upi_vpa=answer.get("upi_vpa"), upi_payee_name=answer.get("upi_payee_name"))
 
     def create_intent(self, *, idempotency_key: str, order_id: str, quote_id: str, quote_hash: str, merchant_id: str,
-                      amount_paise: int, expires_at: datetime, return_url: str, label: Optional[str] = None) -> Intent:
+                      amount_paise: int, expires_at: datetime, return_url: str, label: Optional[str] = None,
+                      shop_name: str = "") -> Intent:
         body = {"external_order_id": order_id, "external_quote_id": quote_id, "quote_hash": quote_hash,
                 "merchant_id": merchant_id, "amount_paise": amount_paise, "currency": "INR",
                 "expires_at": expires_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"), "return_url": return_url}
@@ -325,7 +328,8 @@ class FakeFinFlow:
             return merchant
 
     def create_intent(self, *, idempotency_key: str, order_id: str, quote_id: str, quote_hash: str, merchant_id: str,
-                      amount_paise: int, expires_at: datetime, return_url: str, label: Optional[str] = None) -> Intent:
+                      amount_paise: int, expires_at: datetime, return_url: str, label: Optional[str] = None,
+                      shop_name: str = "") -> Intent:
         self._check_up()
         if len(quote_hash) != 64 or amount_paise <= 0 or not merchant_id:
             raise FinFlowError("the pretend payment service refused the request")
@@ -442,6 +446,9 @@ class FakeFinFlow:
 def make_finflow(settings: Any) -> FinFlow:
     if settings.finflow_backend == "fake":
         return FakeFinFlow(settings.public_base_url, settings.finflow_secret, settings.finflow_environment)
+    if settings.finflow_backend == "razorpay":
+        from app.razorpay import RazorpayFinFlow
+        return RazorpayFinFlow(settings.razorpay_key_id, settings.razorpay_key_secret, fee_bps=settings.razorpay_fee_bps)
     if settings.finflow_backend == "http":
         return HttpFinFlow(settings.finflow_url, settings.finflow_service_key, settings.finflow_environment)
     return OffFinFlow()

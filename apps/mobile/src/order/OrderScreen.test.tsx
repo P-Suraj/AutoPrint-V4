@@ -32,12 +32,13 @@ jest.mock("expo-file-system", () => ({ File: function MockFile() { /* not used h
 jest.mock("../ui/motion", () => ({ ...jest.requireActual("../ui/motion"), useReducedMotion: () => true }));
 jest.mock("../api", () => {
   const real = jest.requireActual("../api");
-  return { ...real, api: { ...real.api, getOrder: jest.fn(), cancelOrder: jest.fn(), payInfo: jest.fn() } };
+  return { ...real, api: { ...real.api, getOrder: jest.fn(), cancelOrder: jest.fn(), payInfo: jest.fn(), payOrder: jest.fn() } };
 });
 
 const getOrder = jest.mocked(api.getOrder);
 const cancelOrder = jest.mocked(api.cancelOrder);
 const payInfo = jest.mocked(api.payInfo);
+const payOrder = jest.mocked(api.payOrder);
 const success = jest.mocked(Haptics.notificationAsync);
 const tickHaptic = jest.mocked(Haptics.impactAsync);
 const go = jest.mocked(router.replace);
@@ -52,7 +53,7 @@ const MESSAGE: Partial<Record<Job, string>> = {
 };
 const view = (status: Order["status"], job: Job): Order => ({
   order_id: ID, short_code: "K7QD", shop_name: "Test Shop", status, approval_expires_at: null, payment_mode: "pay_at_counter",
-  payment_status: null, amount_paise: 600, can_cancel: job === "awaiting_approval",
+  payment_status: null, payment_claimed: false, refund_paise: 0, amount_paise: 600, can_cancel: job === "awaiting_approval",
   jobs: [{ job_id: "j1", document_name: "notes.pdf", status: job, customer_message: MESSAGE[job] ?? job }],
 });
 
@@ -418,5 +419,48 @@ describe("the optional UPI pay link", () => {
     await open();
     await tick(0);
     expect(screen.queryByTestId("pay-card")).toBeNull();
+  });
+});
+
+describe("paying online first", () => {
+  let openURL: jest.SpyInstance;
+  beforeEach(() => { openURL = jest.spyOn(Linking, "openURL").mockResolvedValue(true as never); payOrder.mockReset(); });
+  afterEach(() => openURL.mockRestore());
+  const waiting = () => ({ ...view("submitted", "awaiting_payment"), pay_by: "2026-12-08T10:30:00Z" });
+
+  it("shows the payment ask, opens the Razorpay page, and never calls coming back paid", async () => {
+    getOrder.mockResolvedValue(waiting());
+    payOrder.mockResolvedValue({ checkout_url: "https://rzp.io/i/abc", pay_by: "2026-12-08T10:30:00Z" });
+    await open();
+    await tick(0);
+    expect(text()).toContain("Waiting for your payment");
+    expect(text()).not.toContain("Say this code");
+    const calls = getOrder.mock.calls.length;
+    await press("Pay ₹6 online");
+    expect(payOrder).toHaveBeenCalledWith(ID, "secret");
+    expect(openURL).toHaveBeenCalledWith("https://rzp.io/i/abc");
+    expect(getOrder.mock.calls.length).toBeGreaterThan(calls);
+    expect(text()).toContain("Finished paying?");
+    expect(text()).not.toMatch(/Paid|Payment received/);
+    await close();
+  });
+
+  it("refuses a payment link that is not Razorpay's", async () => {
+    getOrder.mockResolvedValue(waiting());
+    payOrder.mockResolvedValue({ checkout_url: "https://evil.example/pay", pay_by: "2026-12-08T10:30:00Z" });
+    await open();
+    await tick(0);
+    await press("Pay ₹6 online");
+    expect(openURL).not.toHaveBeenCalled();
+    expect(text()).toContain("Could not open the payment page");
+    await close();
+  });
+
+  it("shows no payment ask once the shop has the order", async () => {
+    getOrder.mockResolvedValue(view("submitted", "awaiting_approval"));
+    await open();
+    await tick(0);
+    expect(screen.queryByTestId("online-pay-card")).toBeNull();
+    await close();
   });
 });

@@ -60,6 +60,20 @@ class Settings:
     finflow_service_key: str = field(default="", repr=False)
     finflow_webhook_secret: str = field(default="", repr=False)
     finflow_environment: str = "sandbox"           # "sandbox" or "live"; a confirmation from the other one is never used
+    # Razorpay (backend "razorpay", H-35/H-36): TEST keys only in this build. The names are the founder's (.env).
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = field(default="", repr=False)
+    razorpay_webhook_secret: str = field(default="", repr=False)
+    razorpay_fee_bps: int = 236                    # Razorpay's fee added to the customer's price (H-36)
+    contact_key: str = field(default="", repr=False)   # encrypts prepaid customers' numbers (H-37)
+
+    @property
+    def contact_secret(self) -> str:
+        """AUTOPRINT_V4_CONTACT_KEY, or one derived from the signing key. Never stored in the database."""
+        if self.contact_key:
+            return self.contact_key
+        base = self.signing_key or self.supabase_secret_key or self.maintenance_token
+        return hashlib.sha256(f"contact-key|{base}".encode()).hexdigest() if base else ""
 
     @property
     def finflow_secret(self) -> str:
@@ -94,8 +108,15 @@ class Settings:
                 raise ConfigError("local storage is for development and tests only")
             if "*" in self.allowed_origins or not self.allowed_origins:
                 raise ConfigError("AUTOPRINT_V4_ALLOWED_ORIGINS must list explicit origins in production")
-        if self.finflow_backend not in {"off", "fake", "http"}:
-            raise ConfigError("AUTOPRINT_V4_FINFLOW_BACKEND must be 'off', 'fake' or 'http'")
+        if self.finflow_backend not in {"off", "fake", "http", "razorpay"}:
+            raise ConfigError("AUTOPRINT_V4_FINFLOW_BACKEND must be 'off', 'fake', 'http' or 'razorpay'")
+        if self.finflow_backend == "razorpay":
+            if not self.razorpay_key_id.startswith("rzp_test_"):
+                raise ConfigError("RAZORPAY_KEY_ID must be a TEST key (rzp_test_...): live keys are refused in this build")
+            if not self.razorpay_key_secret:
+                raise ConfigError("RAZORPAY_KEY_SECRET is required for the razorpay backend")
+            if not 0 <= self.razorpay_fee_bps < 1000:
+                raise ConfigError("AUTOPRINT_V4_RAZORPAY_FEE_BPS must be between 0 and 999")
         if self.finflow_environment not in {"sandbox", "live"}:
             raise ConfigError("AUTOPRINT_V4_FINFLOW_ENVIRONMENT must be 'sandbox' or 'live'")
         if self.finflow_backend == "fake":
@@ -148,4 +169,9 @@ def load_settings(env: dict | None = None) -> Settings:
         finflow_service_key=e.get("AUTOPRINT_V4_FINFLOW_SERVICE_KEY", ""),
         finflow_webhook_secret=e.get("AUTOPRINT_V4_FINFLOW_WEBHOOK_SECRET", ""),
         finflow_environment=e.get("AUTOPRINT_V4_FINFLOW_ENVIRONMENT", "sandbox").strip().lower(),
+        razorpay_key_id=e.get("RAZORPAY_KEY_ID", "").strip(),
+        razorpay_key_secret=e.get("RAZORPAY_KEY_SECRET", "").strip(),
+        razorpay_webhook_secret=e.get("RAZORPAY_WEBHOOK_SECRET", "").strip(),
+        razorpay_fee_bps=int(e.get("AUTOPRINT_V4_RAZORPAY_FEE_BPS", "236") or 236),
+        contact_key=e.get("AUTOPRINT_V4_CONTACT_KEY", "").strip(),
     ).validate()

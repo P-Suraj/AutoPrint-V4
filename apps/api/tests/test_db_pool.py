@@ -258,6 +258,8 @@ def test_nothing_in_the_api_or_the_sql_depends_on_session_state():
                          if not line.lstrip().startswith(("--", "#")))
         if f.name == "db.py":
             text = text.split('"""', 2)[2]            # its module text explains these very words
+        if f.name == "razorpay.py":
+            text = text.replace('"notify":', "")         # Razorpay's JSON field (SMS/email off), not PostgreSQL NOTIFY
         for pattern in forbidden:
             assert not re.search(pattern, text, re.I), f"{f.name} uses session state: {pattern}"
 

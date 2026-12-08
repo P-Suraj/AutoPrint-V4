@@ -39,6 +39,7 @@ from app import upi
 from app.upi import UPI_ID_RE
 from app.errors import CATALOG, SQL_RESULT_MAP, SQL_SUCCESS
 from app.finflow import DEAD, UPI_ID, FakeFinFlow, FinFlow, FinFlowError, Intent, OffFinFlow, make_finflow, verify_signature
+from app import razorpay as rzp
 from app.pdf_validation import PdfRejected, validate_pdf
 from app.pricing import PricingError, price_job, validate_rules
 from app.settings import Settings, load_settings
@@ -190,6 +191,8 @@ def send_pending_refunds(db: Database, finflow: Optional[FinFlow], limit: int = 
             db.call("refund_sent", refund_id, ref)
             if refund is not None and refund.status == "manual":
                 db.call("refund_result", f"manual:{refund_id}", ref, refund_id, False)
+            elif refund is not None and refund.status in ("processed", "failed"):      # Razorpay knew at once
+                db.call("refund_result", f"sent:{refund_id}", ref, refund_id, refund.status == "processed")
             sent, failed = sent + (ref is not None), failed + (ref is None)
         except Exception as exc:
             failed += 1
@@ -244,6 +247,16 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             replier = ik.WhatsAppSender(settings.whatsapp_access_token, transport=intake_transport)
         finflow = finflow or make_finflow(settings)
     payments_on = finflow is not None and not isinstance(finflow, OffFinFlow)     # False: nothing is ever sent to it
+    razorpay_on = isinstance(finflow, rzp.RazorpayFinFlow)
+    contacts: Optional[rzp.ContactBox] = None
+    if razorpay_on:
+        def paid_payment(link_id: str) -> Optional[tuple[str, int, int]]:
+            row = db.one("SELECT payment_id, amount_paise, base_paise FROM ap.razorpay_payments WHERE link_id = %s", (link_id,))
+            return (row[0], row[1], row[2]) if row else None
+        finflow.lookup = paid_payment
+        contacts = rzp.ContactBox(settings.contact_secret)
+    if intake is not None and razorpay_on:
+        intake.fee_bps = settings.razorpay_fee_bps
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -253,6 +266,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 while not stop.wait(settings.maintenance_interval_seconds):
                     try:
                         run_maintenance_once(db, storage, finflow)
+                        prepaid_tell()
                     except Exception:
                         log.exception("maintenance failed")
             thread = threading.Thread(target=loop, name="maintenance", daemon=True)
@@ -429,6 +443,152 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         if res.get("mismatch"):
             log.error("payment mismatch: a confirmation did not match our record and was not used")
         return 503 if res.get("result") == "try_again" else 200
+
+    def open_payment(order_id: UUID, started: dict, return_url: Optional[str] = None) -> tuple[str, str]:
+        """Opens (or continues) the payment of a sent order at the payment service and answers (page to pay on,
+        pay by). `started` is ap.payment_start's answer. Raises ApiException when it cannot."""
+        shop_name = (db.one("SELECT s.name FROM ap.orders o JOIN ap.shops s ON s.id = o.shop_id WHERE o.id = %s",
+                            (order_id,)) or ("the shop",))[0]
+        back = return_url or f"{settings.web_base_url}/o/{order_id}?from=payment"
+        for last_try in (False, True):
+            check(started)
+            # The key is made from the payment and the attempt number, so asking again for the same attempt reaches
+            # the same payment at the payment service. The hash stands for exactly what was priced.
+            quote = {"quote_id": started["quote_id"], "amount_paise": started["amount_paise"], "items": started["quote_items"]}
+            try:
+                if razorpay_on and started.get("external_ref"):
+                    # this attempt already has its link: Razorpay refuses a second one with the same reference
+                    intent = finflow.get_intent(started["external_ref"])
+                else:
+                    intent = finflow.create_intent(
+                        idempotency_key=str(uuid5(PAYMENT_KEYS, f"payment:{started['payment_id']}:{started['attempt']}")),
+                        order_id=str(order_id), quote_id=started["quote_id"],
+                        quote_hash=hashlib.sha256(json.dumps(quote, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+                        merchant_id=started["merchant_id"], amount_paise=started["amount_paise"],
+                        expires_at=datetime.fromisoformat(started["pay_by"]), return_url=back,
+                        label=started.get("short_code"), shop_name=shop_name)
+            except FinFlowError:
+                # nothing was changed that stops a later try: the attempt stays open and the same key is sent again
+                log.error("the payment service could not open a payment")
+                raise ApiException("payments_unavailable") from None
+            check(db.call("payment_attach", order_id, started["attempt"], intent.id))
+            if intent.status == "created":
+                if not intent.checkout_url:                   # nowhere to send the customer (FinFlow gap FF-1)
+                    log.error("the payment service gave no page to pay on")
+                    raise ApiException("payments_unavailable")
+                return intent.checkout_url, started["pay_by"]
+            # This attempt has already moved on at the payment service and its message has not reached us yet. Write
+            # that down, then start once more: a failed attempt gets a new one, a paid order answers
+            # "payment_not_needed", one the customer already called paid answers "payment_too_late".
+            record_intent(intent)
+            if not last_try:
+                started = db.call("payment_start", order_id, settings.agent_online_seconds)
+        raise ApiException("payments_unavailable")
+
+    # ------------------------------------------------------------ Razorpay (H-35, test mode): prepaid WhatsApp orders
+    def start_prepaid(order_id: str, number: Optional[str], channel_id: str) -> Optional[tuple[str, int, int]]:
+        """Called by WhatsApp Confirm for a shop where customers pay online first. Opens the Payment Link, keeps the
+        customer's number encrypted until the order ends (H-37), and answers (link, price, total with fee). Any
+        failure cancels the order, so nothing waits for a payment that cannot be made, and answers None."""
+        try:
+            started = db.call("payment_start", order_id, settings.agent_online_seconds)
+            back = f"https://wa.me/{settings.public_whatsapp_number}" if settings.public_whatsapp_number else settings.web_base_url
+            url, _ = open_payment(UUID(order_id), started, return_url=back)
+            if number and contacts is not None:
+                pnid = db.one("SELECT external_id FROM ap.intake_channels WHERE id = %s", (channel_id,))
+                if pnid and pnid[0]:
+                    db.one("INSERT INTO ap.prepaid_contacts (order_id, phone_number_id, number_enc) VALUES (%s, %s, %s) "
+                           "ON CONFLICT (order_id) DO NOTHING RETURNING 1", (order_id, pnid[0], contacts.seal(number, order_id)))
+            base = int(started["amount_paise"])
+            return url, base, rzp.with_fee(base, settings.razorpay_fee_bps)
+        except Exception as exc:
+            log.error("prepaid order could not open a payment: %s", type(exc).__name__)
+            try:
+                db.call("cancel_order", UUID(order_id))
+            except Exception as exc2:
+                log.error("prepaid order could not be cancelled: %s", type(exc2).__name__)
+            return None
+
+    def prepaid_tell(limit: int = 20) -> int:
+        """Tells prepaid WhatsApp customers what changed (paid, link expired, refunded) and erases their number once
+        the order is over (H-37). A message is marked as told before it is sent, so two runs never send it twice;
+        one that fails to send is not tried again (the customer can still write to us). Returns messages sent."""
+        if not razorpay_on:
+            return 0
+        sent = 0
+        for order_id, pnid, sealed, say, shop, code, paise, erase in db.rows(
+                "SELECT order_id, phone_number_id, number_enc, say, shop_name, short_code, amount_paise, erase "
+                "FROM ap.prepaid_contacts_due(%s)", (limit,)):
+            if say and replier is not None:
+                claimed = db.one("UPDATE ap.prepaid_contacts SET told = array_append(told, %s) WHERE order_id = %s "
+                                 "AND NOT %s = ANY(told) RETURNING 1", (say, order_id, say))
+                number = contacts.open(sealed, str(order_id)) if claimed and contacts else None
+                if number:
+                    text = ik.prepaid_message(say, shop=shop, code=code, amount_paise=paise)
+                    sent += bool(replier.send(pnid, number, ik.Reply(text)))
+            if erase:
+                db.one("DELETE FROM ap.prepaid_contacts WHERE order_id = %s RETURNING 1", (order_id,))
+        return sent
+
+    def prepaid_tell_soon(background: BackgroundTasks) -> None:
+        if razorpay_on:
+            background.add_task(lambda: _quietly(prepaid_tell))
+
+    def _quietly(fn) -> None:
+        try:
+            fn()
+        except Exception as exc:
+            log.error("prepaid messages failed: %s", type(exc).__name__)
+
+    if intake is not None and razorpay_on:
+        intake.prepaid = start_prepaid
+
+    def razorpay_event(raw: bytes, signature: str, header_event_id: str) -> tuple[int, Optional[str]]:
+        """One Razorpay webhook. Answers (HTTP status, shop code to wake or None). 401: bad signature, nothing else
+        happens. 503: about a link we have not written down yet, Razorpay sends it again. 200: everything else.
+        Every action is keyed by Razorpay's event id (x-razorpay-event-id) through ap.payment_events, so a
+        duplicate changes nothing: no second job, no second refund. The body is never logged."""
+        if not rzp.valid_signature(settings.razorpay_webhook_secret, raw, signature):
+            log.warning("razorpay message refused: wrong or missing signature")
+            return 401, None
+        try:
+            body = json.loads(raw)
+            ev = rzp.parse_webhook(body) if isinstance(body, dict) else None
+        except ValueError:
+            log.warning("razorpay message ignored: malformed")
+            return 200, None
+        if ev is None:
+            return 200, None
+        event_id = as_text(header_event_id, 150) or ("body:" + hashlib.sha256(raw).hexdigest())
+        event_id = "rzp:" + event_id
+        if ev.kind == "paid":
+            expected = rzp.with_fee(ev.base_paise or 0, settings.razorpay_fee_bps)
+            fair = ev.payment_id and ev.amount_paise == expected and ev.currency == "INR" and ev.base_paise
+            if fair:
+                db.one("INSERT INTO ap.razorpay_payments (link_id, payment_id, amount_paise, base_paise) VALUES (%s, %s, %s, %s) "
+                       "ON CONFLICT DO NOTHING RETURNING 1", (ev.link_id, ev.payment_id, ev.amount_paise, ev.base_paise))
+            # an unfair payment (amount or currency not what we asked) is passed on with no amount: the database
+            # records a mismatch and nothing prints; a person looks at it
+            res = db.call("payment_captured", event_id, ev.link_id, as_uuid(ev.order_id), as_uuid(ev.quote_id),
+                          ev.base_paise if fair else None, "INR" if fair else ev.currency, as_text(ev.merchant))
+            if res.get("mismatch"):
+                log.error("payment mismatch: a Razorpay payment did not match our record and was not used")
+            shop = None
+            if res.get("applied"):
+                row = db.one("SELECT s.code FROM ap.payment_attempts pa JOIN ap.payments p ON p.id = pa.payment_id "
+                             "JOIN ap.orders o ON o.id = p.order_id JOIN ap.shops s ON s.id = o.shop_id WHERE pa.external_ref = %s",
+                             (ev.link_id,))
+                shop = row[0] if row else None
+            return (503 if res.get("result") == "try_again" else 200), shop
+        if ev.kind == "failed":
+            res = db.call("payment_failed", event_id, ev.link_id)
+            return (503 if res.get("result") == "try_again" else 200), None
+        if ev.kind in ("refund_ok", "refund_failed"):
+            if ev.refund_id is None and ev.our_refund_id is None:
+                return 200, None
+            db.call("refund_result", event_id, ev.refund_id, as_uuid(ev.our_refund_id), ev.kind == "refund_ok")
+            return 200, None
+        return 200, None
 
     customer = APIRouter(prefix="/v1", tags=["customer"], responses=ERR)
     agent = APIRouter(prefix="/v1/agent", tags=["shop-agent"], responses=ERR)
@@ -678,36 +838,9 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             raise ApiException(row[0]["refused"])
         else:
             started = row[0]
-        for last_try in (False, True):
-            check(started)
-            # The key is made from the payment and the attempt number, so asking again for the same attempt reaches
-            # the same payment at the payment service. The hash stands for exactly what was priced.
-            quote = {"quote_id": started["quote_id"], "amount_paise": started["amount_paise"], "items": started["quote_items"]}
-            try:
-                intent = finflow.create_intent(
-                    idempotency_key=str(uuid5(PAYMENT_KEYS, f"payment:{started['payment_id']}:{started['attempt']}")),
-                    order_id=str(order_id), quote_id=started["quote_id"],
-                    quote_hash=hashlib.sha256(json.dumps(quote, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
-                    merchant_id=started["merchant_id"], amount_paise=started["amount_paise"],
-                    expires_at=datetime.fromisoformat(started["pay_by"]), return_url=f"{settings.web_base_url}/o/{order_id}?from=payment",
-                    label=started.get("short_code"))
-            except FinFlowError:
-                # nothing was changed that stops a later try: the attempt stays open and the same key is sent again
-                log.error("the payment service could not open a payment")
-                raise ApiException("payments_unavailable") from None
-            check(db.call("payment_attach", order_id, started["attempt"], intent.id))
-            if intent.status == "created":
-                if not intent.checkout_url:                   # nowhere to send the customer (FinFlow gap FF-1)
-                    log.error("the payment service gave no page to pay on")
-                    raise ApiException("payments_unavailable")
-                return s.PayResponse(checkout_url=intent.checkout_url, pay_by=started["pay_by"])
-            # This attempt has already moved on at the payment service and its message has not reached us yet. Write
-            # that down, then start once more: a failed attempt gets a new one, a paid order answers
-            # "payment_not_needed", one the customer already called paid answers "payment_too_late".
-            record_intent(intent)
-            if not last_try:
-                started = db.call("payment_start", order_id, settings.agent_online_seconds)
-        raise ApiException("payments_unavailable")
+        url, pay_by = open_payment(order_id, started)
+        return s.PayResponse(checkout_url=url, pay_by=pay_by)
+
 
     @customer.post("/orders/{order_id}/payment/refresh", response_model=s.PaymentRefreshResponse, operation_id="refreshPayment")
     def refresh_payment(order_id: UUID, request: Request, x_order_secret: str = Header(...)):
@@ -809,6 +942,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 delete_due_documents(db, storage, limit=10)   # at most once a minute, a few objects
                 ik.expire_due(db, storage, limit=10)          # held WhatsApp files and drafts past their time (H-25, H-26):
                                                               # one cheap query, the expiry only when something is due
+                prepaid_tell(limit=10)                        # prepaid WhatsApp customers: paid, expired, refunded (H-37)
                 send_pending_refunds(db, finflow)             # nothing at all while online payment is off
             except Exception as exc:                          # cleanup is retried later; the shop's queue must still arrive
                 log.error("cleanup after poll failed: %s", type(exc).__name__)
@@ -1221,6 +1355,23 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                                              request.headers.get("x-finflow-event-id", ""))
             return Response(status_code=status, headers={"Retry-After": "30"} if status == 503 else None)
 
+    # ------------------------------------------------------------ Razorpay's messages to us (test mode)
+    if razorpay_on:
+        @app.post("/v1/webhooks/razorpay", include_in_schema=False)
+        async def razorpay_webhook(request: Request, background: BackgroundTasks):
+            """No credential but the signature over the raw bytes (X-Razorpay-Signature)."""
+            declared = request.headers.get("content-length")
+            if declared is not None and declared.isdigit() and int(declared) > 262_144:
+                return Response(status_code=413)
+            raw = await request.body()
+            status, shop = await run_in_threadpool(razorpay_event, raw, request.headers.get("x-razorpay-signature", ""),
+                                                   request.headers.get("x-razorpay-event-id", ""))
+            if shop:
+                waker.send(shop)                              # the paid request reaches the shop's computer now
+            if status == 200:
+                prepaid_tell_soon(background)
+            return Response(status_code=status, headers={"Retry-After": "30"} if status == 503 else None)
+
     # ------------------------------------------------------------ development payment page (pretend backend only)
     if isinstance(finflow, FakeFinFlow):
         finflow.deliver = finflow_event
@@ -1265,7 +1416,9 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
     def maintenance(x_maintenance_token: str = Header("")):
         """Called by a scheduler (free GitHub Actions cron) on hosts with no background thread."""
         require_maintenance_token(x_maintenance_token)
-        return run_maintenance_once(db, storage, finflow)
+        out = run_maintenance_once(db, storage, finflow)
+        out["prepaid_messages"] = prepaid_tell()
+        return out
 
     @app.post("/v1/internal/migrate", include_in_schema=False)
     def migrate(x_maintenance_token: str = Header("")):

@@ -76,12 +76,19 @@ Both commands are tested locally against a scratch database (7 Oct 2026). **Not 
 
 ## 10. Orders from WhatsApp or another service (intake; H-24, built 3 Dec 2026, not live yet)
 
-Design: `docs/INTAKE_DESIGN.md`. Founder setup: `docs/pilot/WHATSAPP_SETUP.md`. AutoPrint never sends WhatsApp messages.
+Design: `docs/INTAKE_DESIGN.md`. Founder setup: `docs/pilot/WHATSAPP_SETUP.md`. AutoPrint never sends WhatsApp messages. (Exception, Razorpay branch only, not live: a prepaid order's customer is told "paid", "link expired" or "refunded" while the order is open, H-37.)
 
 - Switch on WhatsApp: put `AUTOPRINT_V4_WHATSAPP_APP_SECRET`, `AUTOPRINT_V4_WHATSAPP_ACCESS_TOKEN`, `AUTOPRINT_V4_WHATSAPP_VERIFY_TOKEN` in `.env` (all three, or the script refuses), run `scripts\set_vercel_env.py --keep-maintenance-token`, redeploy. Webhook URL: `https://autoprint-v4.vercel.app/v1/intake/whatsapp`. Until all three are set, that address answers 404.
 - Connect a shop's number: `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py intake-add-whatsapp --shop CODE --phone-number-id ID [--label TEXT]`.
 - Any other service: `... ap_remote.py intake-add-generic --shop CODE [--label TEXT]` prints a token **once**; the service sends `POST https://autoprint-v4.vercel.app/v1/intake/generic` with header `X-Intake-Token` and a multipart form `file` (PDF), `message_id` (its own unique id), optional `sender_name`, `sender_ref`, `note`. Files above about 4.5 MB will likely be refused by Vercel on this path (unmeasured).
 - See and stop: `... ap_remote.py intake-list [--shop CODE]` (7-day accepted/ignored counts, no secrets); `... ap_remote.py intake-disable --channel UUID`. To re-enable or rotate a generic token: add a new channel (no re-enable command).
+
+### Razorpay prepaid orders (TEST MODE, branch `wip/2026-12-08-razorpay`, not live)
+
+- Everything: `docs/RAZORPAY_TEST_MODE.md`. Switch on locally: `AUTOPRINT_V4_FINFLOW_BACKEND=razorpay` with `RAZORPAY_KEY_ID` (test only, `rzp_test_`), `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` in `.env`.
+- Webhook: `https://<host>/v1/webhooks/razorpay`, events `payment_link.paid`, `payment_link.expired`, `payment_link.cancelled`, `refund.processed`, `refund.failed`. Test host: `cloudflared tunnel --url http://127.0.0.1:8000`.
+- A shop: `... ap_remote.py payments CODE --link razorpay`, then `--on` (or the shopkeeper's dashboard switch); back to counter: `--off`.
+- A refund the database marks `failed` (Razorpay refused, or 30 tries) needs a person: refund it from the Razorpay dashboard and tell the customer.
 - Customers write settings in the caption: "2 copies colour both sides pages 1-5". Otherwise 1 copy, black and white, one side. Every such job waits for the shopkeeper's approval.
 
 **Update 3 Dec 2026 (H-25):** one AutoPrint WhatsApp number for all shops. Connect it once with `apps\api\.venv\Scripts\python.exe scripts\ap_remote.py intake-add-whatsapp --phone-number-id ID --label "AutoPrint WhatsApp"` (no `--shop`). Put the public `AUTOPRINT_V4_WHATSAPP_NUMBER=<digits with country code>` in `.env` too: posters and shop pages then show the WhatsApp QR with the shop code pre-typed. Files without a usable code are held 1 hour, then deleted; `intake-list` shows held, routed-after-hold and expired counts. A shop-tied channel (`--shop CODE`) still works and ignores codes.

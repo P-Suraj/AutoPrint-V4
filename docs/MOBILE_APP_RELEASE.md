@@ -72,3 +72,10 @@ Only `CAMERA` ("To scan the QR code on a shop's sign."), asked when Scan is tapp
 - Shop links (`https://autoprint-v4.vercel.app/s/CODE`) open the website, not the app, until `/.well-known/assetlinks.json` is on the website (needs the signing key's SHA-256 from Expo after step 4, and a deploy).
 - If the shop's computer is off, the order waits; the app says so.
 - An order can only be opened on the phone that sent it (its key is in that phone's secure storage).
+
+## 7. Shops that take payment online first (Razorpay prepaid), added 8 Dec 2026
+
+- At such a shop the order screen shows "Waiting for your payment", the pay-by time and a "Pay ₹X online" button. The button calls `POST /v1/orders/{id}/pay` and opens the returned link with the phone's browser, only if it is `https://rzp.io/...` or `https://*.razorpay.com/...`. Coming back from the browser is never treated as paid: the app asks the server again and shows what it says.
+- While payment is awaited the screen does not say "Say this code", shows no pay-at-counter amount and no UPI link.
+- The shop screen itself is unchanged: sending works as before and lands on the order screen.
+- Not run on a real phone or against a Razorpay test shop; covered by Jest only (`npx jest`, `npx tsc --noEmit` in `apps/mobile`). A 1.0.x build is needed to ship this; 1.0.0 as installed does not have it.

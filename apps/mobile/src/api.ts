@@ -69,6 +69,9 @@ export const api = {
     call(() => client.POST("/v1/orders/{order_id}/cancel", { params: { path: { order_id: orderId }, header: { "x-order-secret": secret } } })),
   getOrder: (orderId: string, secret: string) =>
     call(() => client.GET("/v1/orders/{order_id}", { params: { path: { order_id: orderId }, header: { "x-order-secret": secret } } })),
+  // Shops that take payment online first (Razorpay): the page to pay on. Safe to call again (the same payment continues).
+  payOrder: (orderId: string, secret: string) =>
+    call(() => client.POST("/v1/orders/{order_id}/pay", { params: { path: { order_id: orderId }, header: { "x-order-secret": secret } } })),
   // The optional "Pay ₹X by UPI" of a sent order (H-33): the shop's UPI ID and a upi:// link, only while the shop has
   // the link switched on and the order is open. Read-only: AutoPrint records nothing about a payment.
   payInfo: (orderId: string) =>
