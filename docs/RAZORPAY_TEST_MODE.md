@@ -71,7 +71,7 @@ WhatsApp prepaid needs Meta's webhook to reach this PC (`scripts/whatsapp_local.
 - A prepaid WhatsApp customer who taps Confirm twice gets "Already sent to the shop" for the second tap, although the shop has it only after payment.
 - Android app 1.0.0 (not yet published) cannot pay; the build after it can (G-57). A 1.0.0 user at a prepaid shop would see a job waiting with no pay button until it expires.
 
-## Vercel PREVIEW test (proposed by the founder 8 Dec; plan written, waiting for the founder's OK; nothing pushed)
+## Vercel PREVIEW test (founder's OK 8 Dec, option A; branch pushed, preview built, waiting for the founder's database)
 
 Why: Razorpay delivered no webhook at all to the free quick tunnel (8 Dec, see the status file). A preview deployment of `wip/2026-12-08-razorpay` gets a real `*.vercel.app` address. Production, `main` and the live database are not touched.
 
@@ -86,3 +86,26 @@ Plan, in order:
 6. Migrations onto the empty preview database through `/v1/internal/migrate`; test shop TST001 with online payments on and a test shop computer; founder updates the Razorpay webhook to the preview URL; order -> pay -> webhook -> reject -> refund webhook.
 
 Variables (Preview, branch `wip/2026-12-08-razorpay`): AUTOPRINT_V4_DATABASE_URL, AUTOPRINT_V4_SUPABASE_URL, AUTOPRINT_V4_SUPABASE_SECRET_KEY (all three from the NEW project, entered by the founder), AUTOPRINT_V4_STORAGE_BACKEND=supabase, AUTOPRINT_V4_STORAGE_BUCKET=print-documents, AUTOPRINT_V4_ENVIRONMENT=production, AUTOPRINT_V4_BACKGROUND_MAINTENANCE=false, AUTOPRINT_V4_MAINTENANCE_TOKEN (new, preview only), AUTOPRINT_V4_FINFLOW_BACKEND=razorpay, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, and after the first build AUTOPRINT_V4_WEB_BASE_URL and AUTOPRINT_V4_ALLOWED_ORIGINS = the preview's branch address (without WEB_BASE_URL the return page would be the LIVE site). Not set: every AUTOPRINT_V4_WHATSAPP_*, AUTOPRINT_V4_SUPABASE_PUBLISHABLE_KEY.
+
+### As built (8 Dec 2026, evening)
+
+- Branch pushed: `preview/razorpay-test`, ONE commit (1d33ff1) on top of public `main` b43505d with the tree of
+  `wip/2026-12-08-razorpay`, except that AutoPrint's WhatsApp number and its Meta phone number ID in two docs are
+  replaced by "(see .env)" (founder's option A; the repository is public). `wip/2026-12-08-razorpay` itself is NOT pushed.
+  Secret scan of the pushed commit: no key, token, database URL or `.env` secret; only a fake `rzp_live_...` text in a test
+  and in the status file.
+- Preview address (branch alias): `https://autoprint-v4-git-preview-razo-72c1e6-zodiacsuraj-5177s-projects.vercel.app`. Vercel's login protects it (`/health` without sign-in: HTTP 302), so Razorpay
+  needs the "Protection Bypass for Automation" secret in the webhook URL.
+- Preview variables set by Claude with the Vercel CLI, scope **Preview, branch `preview/razorpay-test` only** (values never
+  printed; `vercel env ls production` shows none of them): `AUTOPRINT_V4_STORAGE_BACKEND`, `AUTOPRINT_V4_STORAGE_BUCKET`,
+  `AUTOPRINT_V4_ENVIRONMENT`, `AUTOPRINT_V4_BACKGROUND_MAINTENANCE`, `AUTOPRINT_V4_FINFLOW_BACKEND`,
+  `AUTOPRINT_V4_MAINTENANCE_TOKEN` (sensitive; a new preview-only token, kept in `.env` as
+  `AUTOPRINT_V4_PREVIEW_MAINTENANCE_TOKEN`), `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` (sensitive),
+  `RAZORPAY_WEBHOOK_SECRET` (sensitive), `AUTOPRINT_V4_PUBLIC_BASE_URL`, `AUTOPRINT_V4_WEB_BASE_URL`,
+  `AUTOPRINT_V4_ALLOWED_ORIGINS` (the last three = the preview address). No WhatsApp variable: WhatsApp is off there.
+- Founder adds (same scope): `AUTOPRINT_V4_DATABASE_URL` (new project's transaction pooler, port 6543),
+  `AUTOPRINT_V4_SUPABASE_URL`, `AUTOPRINT_V4_SUPABASE_SECRET_KEY`; creates the private bucket `print-documents`; pastes
+  `supabase/_combined.sql` into the new project's SQL Editor once; turns on Protection Bypass for Automation and puts its
+  secret in `.env` as `VERCEL_AUTOMATION_BYPASS_SECRET`.
+- `.env` (8 Dec, 18:2x): the glued line was split by Claude at the founder's request; checked: Razorpay accepts the key
+  pair (test call 200), webhook secret present and 64 characters, one line per name.
