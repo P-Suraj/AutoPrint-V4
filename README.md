@@ -184,7 +184,7 @@ This project keeps a strict line between *built*, *checked* and *live*. All the 
 > **Live** at [autoprint-v4.vercel.app](https://autoprint-v4.vercel.app): the customer website, the shop dashboard, WhatsApp ordering, and a UPI pay link that each shop can switch on (off by default). The Windows shop app works against it; installer 4.0.9 is built for the pilot shop PCs.
 
 > [!NOTE]
-> **Built, not live:** prepaid orders through Razorpay (test mode only, signed webhooks, automatic refunds), and the Android app 1.0.0, which has not yet been run on a real phone.
+> **Built, not live** (on branch [`wip/2026-12-08-razorpay`](https://github.com/P-Suraj/AutoPrint-V4/tree/wip/2026-12-08-razorpay)): prepaid orders through Razorpay (test mode only, signed webhooks, automatic refunds), and the Android app 1.0.0, which has not yet been run on a real phone.
 
 > [!IMPORTANT]
 > **Not yet verified:** the physical certification drills on real printers (duplex, colour, jams, paper out, cable pulled, power cut), and real UPI apps across phones. The Windows installer is not code-signed yet, so SmartScreen will warn. Until certification is done, the completion rule stays provisional and the word stays "Sent to printer".
@@ -198,7 +198,7 @@ This project keeps a strict line between *built*, *checked* and *live*. All the 
 | [`apps/web`](apps/web) | Customer pages and the shopkeeper dashboard | React 18, Vite, TypeScript, pdf.js |
 | [`apps/api`](apps/api) | The API, as one serverless function | Python, FastAPI, psycopg2, on Vercel `bom1` |
 | [`apps/desktop`](apps/desktop) | The shop's Windows app and its installer | C# .NET 8, WPF, SQLite, SumatraPDF, Inno Setup |
-| [`apps/mobile`](apps/mobile) | The customer Android app | Expo, React Native, TypeScript |
+| [`apps/mobile`](https://github.com/P-Suraj/AutoPrint-V4/tree/wip/2026-12-08-razorpay/apps/mobile) | The customer Android app (on a dev branch) | Expo, React Native, TypeScript |
 | [`supabase/migrations`](supabase/migrations) | The database: every business rule is a function | PostgreSQL (Supabase), schema `ap` |
 | [`contracts`](contracts) | Generated API contract and shared test vectors | OpenAPI, JSON |
 | [`scripts`](scripts) | Founder tools: add a shop, prices, shop links, reports | Python |
@@ -232,12 +232,12 @@ This project keeps a strict line between *built*, *checked* and *live*. All the 
 | Database rules | `PY -m pytest -q supabase/tests` | 126 passed |
 | Windows app | `dotnet test apps/desktop/tests/AutoPrint.Core.Tests` | 250 passed, 6 skipped (real printer) |
 | Website | `npx vitest run` in `apps/web` | 130 passed |
-| Android app | `npx jest` in `apps/mobile` | 290 passed |
+| Android app (dev branch) | `npx jest` in `apps/mobile` | 290 passed |
 | Website in a real browser | `PY e2e/run_web_e2e.py` | |
 | Whole chain on this PC (virtual printer, no internet) | `PY e2e/run_local_chain.py` | |
 | Whole chain on the live site (virtual printer) | `PY e2e/run_live_e2e.py` | |
 
-<sub>Counts are from the last recorded run of each suite (8 December 2026; the Windows app at merge <code>5a560de</code>), as written in the status file. They were not re-run for this page.</sub>
+<sub>Counts are from the last recorded run of each suite on the development branch (8 December 2026; the Windows app at merge <code>5a560de</code>), as written in the status file. They were not re-run for this page.</sub>
 
 <br>
 

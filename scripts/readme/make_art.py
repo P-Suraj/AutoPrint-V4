@@ -291,8 +291,8 @@ def architecture(c):
 # --------------------------------------------------------------------------------------------- spec sheet
 def spec(c):
     W, H = 1280, 190
-    figures = [("1,193", "automated tests", "at the last recorded runs"),
-               ("27", "SQL migrations", "rules live in the database"),
+    figures = [("1,193", "automated tests", "latest runs, dev branches included"),
+               ("27", "SQL migrations", "24 live, 3 on a dev branch"),
                ("136", "decisions logged", "dated, in docs/DECISIONS.md"),
                ("4", "ways in", "web · Android · WhatsApp · Windows"),
                ("₹0", "hosting bill", "free tiers; CPU budget worked out")]
