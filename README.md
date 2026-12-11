@@ -83,30 +83,10 @@ The interesting part of AutoPrint isn't the upload form. It's what happens when 
 
 Paper and toner cost the shopkeeper real money, and a duplicated 48-page thesis is a real loss. So printing is an *at-most-once* operation with a human fallback:
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor K as Shopkeeper
-    participant A as Windows app
-    participant J as Local journal (SQLite)
-    participant DB as PostgreSQL (via API)
-    participant P as Spooler → printer
-    K->>A: Approve and print
-    A->>DB: ap.approve_job()
-    A->>DB: ap.claim_next_job() → one attempt + a lease
-    A->>J: write "about to print" (before a single byte is sent)
-    A->>P: SumatraPDF → winspool, queue watched from the start
-    A->>DB: ap.renew_lease() while it runs
-    P-->>A: spooler events (spooling, printing, gone)
-    A->>DB: ap.report_outcome(evidence)
-    alt evidence passes ap.evidence_supports_completion()
-        DB-->>A: completed
-    else crash · lease lost · evidence unclear
-        DB-->>A: needs_attention
-        A->>K: "Could not confirm. Look at the printer, then choose."
-        K->>A: It printed / It did not print / Print again
-    end
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/sequence-dark.svg">
+  <img alt="One print attempt: the shopkeeper approves; the Windows app approves and claims the job with a lease, writes about to print to its local journal, sends it through SumatraPDF to the Windows spooler, renews the lease, reads the spooler events and reports the evidence. If the evidence passes the completion rule the job is completed; after a crash, a lost lease or unclear evidence it needs attention and the shopkeeper chooses: it printed, it did not print, or print again" src="docs/readme/sequence-light.svg" width="100%">
+</picture>
 
 The journal is written *before* printing, so after a crash or a power cut the app knows a job may already be on paper, and it reports **uncertain** instead of trying again. One device prints one job at a time, so a spooler job can always be matched to its request. A retry is a legal state change only when a device acts on a person's choice; nothing ever retries by itself.
 

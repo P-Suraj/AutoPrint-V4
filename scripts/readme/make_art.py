@@ -288,6 +288,63 @@ def architecture(c):
     return svg(W, H, "".join(p), c, "AutoPrint system architecture", css)
 
 
+# --------------------------------------------------------------------------------------------- one print attempt
+def sequence(c):
+    """One print attempt, drawn as a sequence diagram (GitHub's Mermaid failed to render this one)."""
+    W, H = 1280, 800
+    cols = [("Shopkeeper", 130), ("Windows app", 390), ("Local journal", 630), ("PostgreSQL", 880), ("Spooler, printer", 1140)]
+    X = {n: x for n, x in cols}
+    K, A, J, D, P = (x for _, x in cols)
+    top, bottom = 96, H - 50
+    q = [f'''<defs><marker id="sq" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 0 1 L 9 5 L 0 9 z" fill="{c["muted"]}"/></marker></defs>''']
+    q.append(crop_marks(W, H, c, inset=28, size=12, gap=6))
+    q.append(f'<text class="mono" x="60" y="62" font-size="12" letter-spacing="2.2" fill="{c["faint"]}">ONE PRINT ATTEMPT · AT MOST ONCE</text>')
+    subs = {"PostgreSQL": "via the API", "Local journal": "SQLite", "Windows app": "the shop PC", "Shopkeeper": "a person", "Spooler, printer": "Windows"}
+    for name, x in cols:
+        q.append(f'<line x1="{x}" y1="{top + 46}" x2="{x}" y2="{bottom}" stroke="{c["line"]}" stroke-width="1.4" stroke-dasharray="3 5"/>')
+        q.append(f'<rect x="{x - 88}" y="{top}" width="176" height="46" rx="10" fill="{c["panel"]}" stroke="{c["accent"] if name in ("Windows app", "PostgreSQL") else c["line"]}" stroke-width="1.3"/>')
+        q.append(f'<text x="{x}" y="{top + 21}" font-size="14" font-weight="650" fill="{c["ink"]}" text-anchor="middle">{name}</text>')
+        q.append(f'<text class="mono" x="{x}" y="{top + 37}" font-size="10" fill="{c["faint"]}" text-anchor="middle">{subs[name]}</text>')
+    n = [0]
+
+    def msg(y, a, b, text, dashed=False, mono=True):
+        n[0] += 1
+        dash = ' stroke-dasharray="5 4"' if dashed else ""
+        x1, x2 = (a + 7, b - 9) if b > a else (a - 7, b + 9)
+        q.append(f'<line x1="{x1}" y1="{y}" x2="{x2}" y2="{y}" stroke="{c["muted"]}" stroke-width="1.4"{dash} marker-end="url(#sq)"/>')
+        lx = (a + b) / 2
+        cls = ' class="mono"' if mono else ""
+        q.append(f'<text{cls} x="{lx}" y="{y - 9}" font-size="{11.5 if mono else 13}" fill="{c["ink"]}" text-anchor="middle" stroke="{c["bg"]}" stroke-width="5" paint-order="stroke" stroke-linejoin="round">{text}</text>')
+        q.append(f'<circle cx="{a}" cy="{y}" r="9" fill="{c["accent"]}"/><text x="{a}" y="{y + 3.8}" font-size="10" font-weight="700" fill="#fff" text-anchor="middle">{n[0]}</text>')
+
+    y = 188
+    msg(y, K, A, "Approve and print", mono=False); y += 42
+    msg(y, A, D, "ap.approve_job()"); y += 42
+    msg(y, A, D, "ap.claim_next_job() → one attempt + a lease"); y += 42
+    msg(y, A, J, "journal: “about to print”"); y += 42
+    msg(y, A, P, "SumatraPDF → winspool, queue watched from the start"); y += 42
+    msg(y, A, D, "ap.renew_lease() while it runs"); y += 42
+    msg(y, P, A, "spooler events: spooling, printing, gone", dashed=True); y += 42
+    msg(y, A, D, "ap.report_outcome(evidence)"); y += 34
+    # the two endings
+    bx, bw = K - 104, D + 104 - (K - 104)
+    q.append(f'<rect x="{bx}" y="{y}" width="{bw}" height="230" rx="10" fill="none" stroke="{c["faint"]}" stroke-width="1.2"/>')
+    q.append(f'<rect x="{bx}" y="{y}" width="44" height="22" rx="6" fill="{c["faint"]}"/><text class="mono" x="{bx + 22}" y="{y + 15}" font-size="11" font-weight="700" fill="{c["bg"]}" text-anchor="middle">alt</text>')
+    q.append(f'<text class="mono" x="{bx + 58}" y="{y + 16}" font-size="11" fill="{c["muted"]}">evidence passes ap.evidence_supports_completion()</text>')
+    y += 48
+    msg(y, D, A, "completed", dashed=True); y += 26
+    q.append(f'<line x1="{bx}" y1="{y}" x2="{bx + bw}" y2="{y}" stroke="{c["faint"]}" stroke-dasharray="4 4"/>')
+    q.append(f'<text class="mono" x="{bx + 14}" y="{y + 17}" font-size="11" fill="{c["muted"]}">crash · lease lost · evidence unclear</text>')
+    y += 46
+    msg(y, D, A, "needs_attention", dashed=True); y += 42
+    msg(y, A, K, "“Could not confirm. Look at the printer.”", mono=False); y += 42
+    msg(y, K, A, "It printed · It did not print · Print again", mono=False)
+    q.append(f'<text x="{P}" y="{bottom - 60}" font-size="13" fill="{c["muted"]}" text-anchor="middle">Nothing ever retries</text>')
+    q.append(f'<text x="{P}" y="{bottom - 41}" font-size="13" fill="{c["muted"]}" text-anchor="middle">by itself.</text>')
+    return svg(W, H, "".join(q), c, "One print attempt: approve, claim with a lease, journal, print, report evidence; unclear outcomes go to a person")
+
+
 # --------------------------------------------------------------------------------------------- spec sheet
 def spec(c):
     W, H = 1280, 190
@@ -309,7 +366,7 @@ def spec(c):
     return svg(W, H, "".join(p), c, "AutoPrint in numbers")
 
 
-for name, fn in (("hero", hero), ("journey", journey), ("architecture", architecture), ("spec", spec)):
+for name, fn in (("hero", hero), ("journey", journey), ("architecture", architecture), ("sequence", sequence), ("spec", spec)):
     for theme, c in THEMES.items():
         (OUT / f"{name}-{theme}.svg").write_text(fn(c), encoding="utf-8")
         print("wrote", f"docs/readme/{name}-{theme}.svg")
