@@ -50,3 +50,6 @@ playwright-report/
 .env*.local
 apps/desktop/src/AutoPrint.Desktop/tools/
 dist/
+
+# Unedited pilot photos (faces, shop contacts, QR codes). Only the blurred copies in docs/readme are published.
+On_ground/
