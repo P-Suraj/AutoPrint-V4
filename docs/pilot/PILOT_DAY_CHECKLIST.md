@@ -1,6 +1,52 @@
 # Pilot day checklist (founder)
 
-Written from the code and docs as they stood on 6 October 2026 (app 4.0.1). Tick as you go.
+Sections 1 to 5 were written on 6 October 2026 (app 4.0.1) and still hold for printing. **Section 0 (13 Dec 2026, app 4.1.0) comes first** and replaces their installer and "live system" steps. Tick as you go.
+
+## 0. December 2026 pilot day (app 4.1.0, WhatsApp, UPI link)
+
+**Gate: do not go until all of these are true** (each needs the founder's OK; see HANDOVER section 0)
+- [ ] PR #1 (`pilot/finalize`) merged to `main`, so the site is deployed with `/download`, `/v1/pay/<id>/open` and the pilot numbers.
+- [ ] Migrations applied live: `PY scripts\ap_remote.py migrate`, then `PY scripts\ap_report.py TST001` runs without a missing-migration note. 0024 (UPI link) and 0025 (daily pilot numbers) must be in.
+- [ ] Release out: `git tag v4.1.0` and `git push origin v4.1.0` (GitHub Actions must be allowed: Settings > Actions > General). About 10 minutes later `https://autoprint-v4.vercel.app/download` downloads `AutoPrintSetup.exe` and the release page shows 4.1.0 with a `.sha256.txt`.
+- [ ] Your own phone, mobile data: WhatsApp a PDF to the shop's number, Confirm, approve on your PC. Nothing at the shop should be a first time.
+
+**Bring** (in addition to section 1, "Bring")
+- [ ] Three phones: **Android with Google Pay**, **Android with no UPI app** (or one with all UPI apps uninstalled or disabled), **iPhone**.
+- [ ] One `.docx` file (it must be refused with "save as PDF").
+- [ ] USB stick with `AutoPrintSetup-4.1.0.exe` and its `.sha256.txt` from the release, in case the shop has no internet for the download.
+
+**Order at the shop**
+1. [ ] **Baseline first** (section 2.1): about 20 jobs the current way, `BASELINE_TIMING_SHEET.md` Sheet A, **before** the poster or sign goes up. Once students see the sign, the baseline is gone.
+2. [ ] **Installer**: on the shop PC open `https://autoprint-v4.vercel.app/download` (or the dashboard's "Download AutoPrint for Windows"). SmartScreen: More info, Run anyway. Then sections 2.2 to 2.4 (connect, choose the real printer, test page). Write down the version shown in the app: ______ (must be 4.1.0).
+3. [ ] **Real printer**: sections 2.5, 2.6 and 3 (first job, settings on paper, fault drills). Send the first job by **WhatsApp** and the second by the QR page `/s/CODE`. The completion rule is still provisional (F-8): if healthy prints end as "Needs your attention", stop (section 5).
+4. [ ] **₹1 merchant-UPI test.** Only with the shop's **merchant / business UPI ID** (from a business UPI app; NPCI and some apps limit amount links to personal IDs). On the dashboard, "Prices and shop details": enter that UPI ID and turn on "Also send a UPI pay link". A ₹1 amount needs a 1-page job priced at ₹1, or a test shop priced so [confirm the cheapest real job price]. For each phone, WhatsApp a PDF, Confirm, tap "Or pay ₹X now by UPI":
+   - [ ] **Android + Google Pay**: the UPI app chooser opens straight away with the amount and the note "AutoPrint <pickup code>" filled in. Pay. The shopkeeper sees ₹X with that note in their own UPI app. Screenshot both.
+   - [ ] **Android, no UPI app**: the pay page on our site opens instead (no error, no blank screen). Screenshot.
+   - [ ] **iPhone**: the pay page opens; its button opens a UPI app if one is installed; "Copy UPI ID" and the QR work. Pay ₹1 with one of them [confirm which works]. Screenshot.
+   - [ ] If any case fails: turn the switch **off** again (pay at the counter or the printed QR stays the way). Write which one failed in `RESULTS_LOG.md`.
+5. [ ] Word file: WhatsApp the `.docx`; the reply asks for a PDF ("save as PDF" steps). Nothing reaches the PC.
+6. [ ] Only now put the poster/sign up.
+
+**End of day** (also section 4)
+- [ ] `PY scripts\ap_report.py CODE` for today. `PY scripts\ap_pilot.py CODE --days 7` works only from the next day: the server sums a day at the first shop check-in after 03:00 IST.
+- [ ] Results into `RESULTS_LOG.md`; a model folds them into `docs/IMPLEMENTATION_STATUS.md`.
+- [ ] Stop WhatsApp ordering if needed: `PY scripts\ap_remote.py intake-disable --channel <id>` (no re-enable command; add a new channel). Stop the shop: `PY scripts\ap_remote.py shop-off CODE` (never run live yet).
+- [ ] Features stay frozen until the shop reaches 20 WhatsApp orders a day (founder decision, 13 Dec 2026).
+
+**Results (section 0)**
+
+| Check | Pass / fail | Time or note |
+|---|---|---|
+| Baseline jobs timed (count) | | |
+| Installer from /download, version shown | | |
+| First WhatsApp job on paper (send to paper, seconds) | | |
+| First QR-page job on paper | | |
+| UPI: Android + GPay, ₹ received with note | | |
+| UPI: Android, no UPI app, pay page shown | | |
+| UPI: iPhone, how paid | | |
+| Word file refused with PDF steps | | |
+
+---
 
 **[NV] = not verified on a real printer.** The expected result is what the code is written to do; nobody has recorded it happening on paper. Your own real-printer trial is not recorded anywhere, so every printing step still carries the mark. Write what really happens in `RESULTS_LOG.md`. When the result differs from this sheet, the sheet is wrong, not the printer.
 

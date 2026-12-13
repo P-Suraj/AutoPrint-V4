@@ -16,8 +16,8 @@ import secrets
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
+IST = timezone(timedelta(hours=5, minutes=30))  # India has no daylight saving; ZoneInfo needs tzdata on Windows
 from contextlib import asynccontextmanager
 from typing import Optional
 from uuid import UUID, uuid4
@@ -1046,7 +1046,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         otherwise. Counts and times only; no customer data."""
         require_maintenance_token(x_maintenance_token)
         days = max(1, min(days, 366))
-        today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        today = datetime.now(IST).date()
         start = today - timedelta(days=days)
         with db.statement_timeout(REPORT_STATEMENT_TIMEOUT_MS):
             if recompute:
