@@ -12,14 +12,14 @@ from dbtools import MIGRATIONS, build_database, drop_database
 
 def test_migrate_applies_pending_files_once_and_is_idempotent(tmp_path):
     # a database that has everything except the newest migration, as the live one did before it was applied.
-    # Newest is 0024 (shop UPI link): remove one of its functions so the migration has something to change.
+    # Newest is 0025 (pilot numbers): remove one of its functions so the migration has something to change.
     newest = MIGRATIONS[-1].stem
-    assert newest == "0024_shop_upi_link", "update this test when a newer migration is added"
+    assert newest == "0025_pilot_daily", "update this test when a newer migration is added"
     name = "v4_mig_" + uuid.uuid4().hex[:8]
     url = build_database(name)
     c = psycopg2.connect(url); c.autocommit = True
     cur = c.cursor()
-    cur.execute("DROP FUNCTION ap.order_pay_info(uuid)")
+    cur.execute("DROP FUNCTION ap.pilot_days(date, date)")
     cur.execute("CREATE TABLE ap.schema_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
     for f in MIGRATIONS[:-1]:
         cur.execute("INSERT INTO ap.schema_migrations (id) VALUES (%s)", (f.stem,))
@@ -34,7 +34,7 @@ def test_migrate_applies_pending_files_once_and_is_idempotent(tmp_path):
             assert ok.json()["applied_now"] == [newest]
             again = client.post("/v1/internal/migrate", headers={"X-Maintenance-Token": "m" * 40}).json()
             assert again["applied_now"] == [] and again["applied_total"][-1] == newest
-        cur.execute("SELECT to_regprocedure('ap.intake_create_order(text,text,text,text,text,uuid,text)') IS NOT NULL")
+        cur.execute("SELECT to_regprocedure('ap.pilot_days(date,date)') IS NOT NULL")
         assert cur.fetchone()[0]                                                  # and the migration really ran again
     finally:
         c.close()

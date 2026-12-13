@@ -22,6 +22,10 @@ Use a test shop (`TST001`). Nothing here touches V3. Allow about 15 minutes.
 3. In the app a card appears (and a tray notification). Press **Preview** to see the pages, then **Approve and print**.
 4. The customer page should move to "printing" and then "Sent to printer".
 
+## What is new in 4.1.0 (13 December)
+- When a newer AutoPrint is released, a blue message says "AutoPrint x.y.z is ready" with a **Download** button (checked 2 minutes after start, then every 12 hours; never while printing; nothing installs by itself). To test: install 4.1.0 while GitHub's latest release is older and see no message; after a newer release, restart the app and wait 2 minutes.
+- Settings shows the version from the program itself (4.1.0).
+
 ## What is new in 4.0.9 (4 December)
 - **Jobs sent by WhatsApp are labelled.** A job card shows **WhatsApp** (or "Other app"), the sender's WhatsApp name with the last 4 digits of the number (like `Ravi ··4821`), and the customer's note as "Customer wrote: “…”". Website jobs look exactly as before.
 - The app now reports its real version (it said 4.0.4 since 4.0.4).

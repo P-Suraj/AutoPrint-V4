@@ -1,0 +1,28 @@
+# Compiles the Windows shop app and runs its tests on a pull request that changes it, so a release tag never meets a
+# broken build. Only runs when apps/desktop changes; no schedule; never calls Vercel. Free on a public repository.
+name: desktop-check
+on:
+  pull_request:
+    paths: ["apps/desktop/**", ".github/workflows/desktop-check.yml", ".github/workflows/release-desktop.yml"]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: desktop-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build the shop app
+        run: dotnet build apps/desktop/src/AutoPrint.Desktop -c Release --nologo
+      - name: Run the tests
+        run: dotnet test apps/desktop/tests/AutoPrint.Core.Tests -c Release --nologo

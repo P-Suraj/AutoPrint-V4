@@ -1,0 +1,109 @@
+# Builds the Windows shop app installer on GitHub's own Windows machine and publishes it as a GitHub Release.
+# The website's download buttons point at  https://github.com/P-Suraj/AutoPrint-V4/releases/latest/download/AutoPrintSetup.exe
+# so a shopkeeper always gets the newest release, and the download never touches Vercel (no function CPU is used).
+#
+# How to release (founder):
+#   1. Bump <Version> in apps/desktop/src/AutoPrint.Desktop/AutoPrint.Desktop.csproj (e.g. 4.1.0) and merge to main.
+#   2. Push a tag with the same number:   git tag v4.1.0  &&  git push origin v4.1.0
+#      (or GitHub > Actions > release-desktop > Run workflow, version 4.1.0, which makes the tag for you).
+#   3. About 6 to 10 minutes later the release appears with AutoPrintSetup.exe and its SHA-256.
+#
+# Cost: runs only when a tag is pushed or the button is pressed. Public repositories get GitHub-hosted runners free.
+# No schedule, no Vercel call, no secrets beyond the automatic GITHUB_TOKEN.
+name: release-desktop
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, without the v (must equal <Version> in AutoPrint.Desktop.csproj)"
+        required: true
+concurrency:
+  group: release-desktop
+  cancel-in-progress: false
+permissions:
+  contents: write          # create the tag (manual run) and the release
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      SUMATRA_URL: https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64.zip
+      SUMATRA_SHA256: 719f689b34f47be8ca105ce8484948474dafde0e106bab599e4a89326070c3d0   # same as build.ps1 and SumatraEngine.cs
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version and check it matches the app
+        id: v
+        shell: pwsh
+        run: |
+          $v = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}".TrimStart("v") }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Version '$v' is not like 4.1.0" }
+          [xml]$csproj = Get-Content apps/desktop/src/AutoPrint.Desktop/AutoPrint.Desktop.csproj
+          $inApp = ($csproj.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+          if ($inApp -ne $v) { throw "Tag says $v but AutoPrint.Desktop.csproj says $inApp. Bump the csproj first, so the app shows the right version and its update check works." }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing AutoPrint $v"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Fetch the portable SumatraPDF 3.6.1 and check its hash
+        shell: pwsh
+        run: |
+          $tools = "apps/desktop/src/AutoPrint.Desktop/tools"
+          New-Item -ItemType Directory -Force $tools | Out-Null
+          Invoke-WebRequest $env:SUMATRA_URL -OutFile "$env:RUNNER_TEMP/sumatra.zip"
+          Expand-Archive "$env:RUNNER_TEMP/sumatra.zip" "$env:RUNNER_TEMP/sumatra" -Force
+          $exe = Get-ChildItem "$env:RUNNER_TEMP/sumatra" -Filter "SumatraPDF*.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "No SumatraPDF exe in the zip" }
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:SUMATRA_SHA256) { throw "SumatraPDF hash $hash is not the expected portable 3.6.1 build. Do not release; check the download." }
+          Copy-Item $exe.FullName "$tools/SumatraPDF.exe"
+
+      - name: Run the shop app's tests
+        run: dotnet test apps/desktop/tests/AutoPrint.Core.Tests -c Release --nologo
+
+      - name: Install Inno Setup if this machine has none
+        shell: pwsh
+        run: |
+          $have = @("$env:ProgramFiles\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ }
+          if (-not $have) { choco install innosetup -y --no-progress; if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" } }
+
+      - name: Build the installer
+        shell: pwsh
+        run: ./apps/desktop/installer/build.ps1 -Version ${{ steps.v.outputs.version }}
+
+      - name: Publish the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ steps.v.outputs.version }}"
+          $notes = @"
+          AutoPrint shop app $v for Windows 10 (1903 or newer) and Windows 11, 64-bit.
+
+          Download **AutoPrintSetup.exe** below. It installs for the current Windows user, without administrator rights, and keeps an existing shop connection when installed over an older version.
+
+          Windows may say "Windows protected your PC" because the file is not code-signed yet: press **More info**, then **Run anyway**.
+
+          SHA-256 of AutoPrintSetup.exe: see AutoPrintSetup-$v.exe.sha256.txt (the two files are identical).
+
+          Built by GitHub Actions from commit ${{ github.sha }}.
+          "@
+          $notes | Set-Content "$env:RUNNER_TEMP/notes.md" -Encoding UTF8
+          gh release create "v$v" `
+            "dist/AutoPrintSetup.exe" "dist/AutoPrintSetup-$v.exe" "dist/AutoPrintSetup-$v.exe.sha256.txt" `
+            --title "AutoPrint $v" --notes-file "$env:RUNNER_TEMP/notes.md" --target "${{ github.sha }}" --latest
+          if ($LASTEXITCODE -ne 0) { throw "Could not create the release" }
+
+      - name: Check the download link the website uses
+        shell: pwsh
+        run: |
+          Start-Sleep -Seconds 5
+          $r = Invoke-WebRequest "https://github.com/${{ github.repository }}/releases/latest/download/AutoPrintSetup.exe" -Method Head -MaximumRedirection 5
+          Write-Host "latest/download/AutoPrintSetup.exe -> HTTP $($r.StatusCode), $($r.Headers['Content-Length']) bytes"

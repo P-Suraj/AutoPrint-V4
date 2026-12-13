@@ -65,7 +65,9 @@ Both commands are tested locally against a scratch database (7 Oct 2026). **Not 
 
 - **Name, prices, colour:** on the dashboard, "Prices and shop details". Saving new prices publishes a new price list version, the same as `set-rates`; an order already priced keeps its price. "Black & white only" tells customers the shop has no colour printing and the server refuses colour. The founder tools (`rename`, `set-rates`, `prices`) still work. **Not yet used on the live site.**
 - **Installer download:** the dashboard's "Download AutoPrint for Windows" button opens `https://github.com/P-Suraj/AutoPrint-V4/releases/latest/download/AutoPrintSetup.exe`. It works only after a release exists. For every new build:
-  1. `powershell -ExecutionPolicy Bypass -File apps\desktop\installer\build.ps1 -Version x.y.z` (writes `dist\AutoPrintSetup-x.y.z.exe` and the same file as `dist\AutoPrintSetup.exe`).
+  **Since 13 Dec 2026 (G-51) GitHub Actions builds and publishes it:** set `<Version>x.y.z</Version>` in `apps/desktop/src/AutoPrint.Desktop/AutoPrint.Desktop.csproj`, merge to `main`, then `git tag vx.y.z` and `git push origin vx.y.z` (or Actions > release-desktop > Run workflow). About 10 minutes later the release has `AutoPrintSetup.exe` and its SHA-256, and the dashboard button and `https://autoprint-v4.vercel.app/download` give it out. Shop apps from 4.1.0 show "AutoPrint x.y.z is ready" within 12 hours. Actions must be allowed on the repository (Settings > Actions > General).
+  The old way still works if Actions is unavailable:
+  1. `powershell -ExecutionPolicy Bypass -File apps\desktop\installer\build.ps1` (version from the csproj; writes `dist\AutoPrintSetup-x.y.z.exe` and the same file as `dist\AutoPrintSetup.exe`).
   2. On GitHub: the repository, Releases, "Draft a new release", tag `vx.y.z`, attach `dist\AutoPrintSetup.exe` (this exact name) and the `.sha256.txt` file, Publish.
   3. Open the dashboard and press the button once to see that the download starts.
   The repository is public, so anyone with the link can download the installer; it holds no secrets (a shop is connected afterwards with the code on the dashboard).

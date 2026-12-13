@@ -1417,6 +1417,8 @@ def test_pay_link_opens_the_upi_app_straight_from_whatsapp_on_android(wa, routed
     other = str(uuid.uuid4())
     assert open_(ANDROID, other) == f"https://autoprint-v4.vercel.app/pay/{other}"
     assert open_(ANDROID, "not-an-id") == "https://autoprint-v4.vercel.app/pay/not-an-id"
+    # pilot numbers (G-50): four taps by people on this order; WhatsApp's preview fetch is not a tap
+    assert raw_db.one("SELECT n FROM ap.pilot_counters WHERE shop_id = %s AND key = 'upi_link_open'", (shop.id,)) == 4
 
 
 def test_upi_pay_uri_encodes_names_and_notes():

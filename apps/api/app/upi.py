@@ -47,3 +47,9 @@ def opens_upi_app_directly(user_agent: str) -> bool:
     """An Android phone's browser, not WhatsApp's own link-preview fetcher (whose user agent starts "WhatsApp/")."""
     ua = user_agent or ""
     return "Android" in ua and not ua.startswith("WhatsApp")
+
+
+def is_link_preview(user_agent: str) -> bool:
+    """A program fetching the link to draw a preview (WhatsApp, Facebook, a crawler), not a person tapping it."""
+    ua = (user_agent or "").strip().lower()
+    return not ua or ua.startswith("whatsapp") or any(w in ua for w in ("facebookexternalhit", "bot", "crawler", "spider", "preview"))

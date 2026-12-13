@@ -4,8 +4,10 @@
 #   name: AUTOPRINT_MAINTENANCE_TOKEN   value: the AUTOPRINT_V4_MAINTENANCE_TOKEN from the local .env
 name: maintenance
 on:
-  schedule:
-    - cron: "7 * * * *"   # hourly (every 15 min until 16 Nov 2026); shop apps also sweep when they check in
+  # No schedule: GitHub Actions stays off for scheduled work (founder, G-48). The shop app's check-ins run the same
+  # cleanup. Turning Actions on for release-desktop.yml must not bring back an hourly call to Vercel, so the hourly
+  # cron that was here is removed. Run this by hand (Actions > maintenance > Run workflow) when no shop is online.
+  # To restore the hourly run:  schedule: [{cron: "7 * * * *"}]
   workflow_dispatch: {}
 permissions: {}
 jobs:

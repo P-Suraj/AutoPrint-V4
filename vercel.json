@@ -13,6 +13,7 @@
     { "source": "/v1/:path*", "destination": "/api/index" },
     { "source": "/health", "destination": "/api/index" },
     { "source": "/health/ready", "destination": "/api/index" },
+    { "source": "/download", "destination": "/download.html" },
     { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
   ],
   "headers": [
