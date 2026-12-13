@@ -276,7 +276,9 @@ public class PageRangeGuardTests
     [Fact]
     public async Task A_valid_range_still_prints_and_reaches_the_engine_unchanged()
     {
-        using var rig = new Rig(pages: 12);
+        // stepMs 200: the fake job shows PRINTING for 600 ms instead of 60 ms. With 20 ms a slower machine (GitHub's
+        // runner, run 49077237331) could miss the PRINTING phase between two queue checks and end Uncertain.
+        using var rig = new Rig(pages: 12, stepMs: 200);
         rig.Api.NextClaim = Rig.NewClaim(pages: 12) with { Options = new PrintOptions(1, false, false, "1-4, 9") };
         var res = await rig.Orchestrator.RunOnceAsync(default);
         Assert.Equal(RunKind.Completed, res.Kind);
