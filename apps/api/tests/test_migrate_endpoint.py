@@ -12,14 +12,14 @@ from dbtools import MIGRATIONS, build_database, drop_database
 
 def test_migrate_applies_pending_files_once_and_is_idempotent(tmp_path):
     # a database that has everything except the newest migration, as the live one did before it was applied.
-    # Newest is 0025 (pilot numbers): remove one of its functions so the migration has something to change.
+    # Newest is 0026 (UPI merchant code): remove one of its functions so the migration has something to change.
     newest = MIGRATIONS[-1].stem
-    assert newest == "0025_pilot_daily", "update this test when a newer migration is added"
+    assert newest == "0026_shop_upi_merchant_code", "update this test when a newer migration is added"
     name = "v4_mig_" + uuid.uuid4().hex[:8]
     url = build_database(name)
     c = psycopg2.connect(url); c.autocommit = True
     cur = c.cursor()
-    cur.execute("DROP FUNCTION ap.pilot_days(date, date)")
+    cur.execute("DROP FUNCTION ap.shop_upi_update(text, text, boolean, text)")
     cur.execute("CREATE TABLE ap.schema_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
     for f in MIGRATIONS[:-1]:
         cur.execute("INSERT INTO ap.schema_migrations (id) VALUES (%s)", (f.stem,))

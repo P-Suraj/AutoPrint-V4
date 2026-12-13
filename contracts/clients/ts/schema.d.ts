@@ -1272,11 +1272,17 @@ export interface components {
              * @default false
              */
             upi_link_enabled: boolean;
+            /**
+             * Upi Mc
+             * @description Merchant category code from the shop's business QR (4 digits), or null. Set by sending the QR's text (upi://pay?pa=...&mc=...) as upi_id
+             */
+            upi_mc?: string | null;
         };
         /**
          * ShopSettingsUpdate
          * @description Every field is optional: what is left out stays as it is. Prices are sent as both tables together.
-         *     upi_id "" removes the UPI ID (and switches the link off).
+         *     upi_id "" removes the UPI ID (and switches the link off). upi_id may also be the text of the shop's business UPI QR
+         *     (upi://pay?pa=...&mc=...): its UPI ID and merchant code are saved (H-35).
          */
         ShopSettingsUpdate: {
             bw?: components["schemas"]["RateTable"] | null;

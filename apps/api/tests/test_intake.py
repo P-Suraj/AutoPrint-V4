@@ -1421,6 +1421,29 @@ def test_pay_link_opens_the_upi_app_straight_from_whatsapp_on_android(wa, routed
     assert raw_db.one("SELECT n FROM ap.pilot_counters WHERE shop_id = %s AND key = 'upi_link_open'", (shop.id,)) == 4
 
 
+def test_a_merchant_upi_id_adds_mc_and_a_reference_to_the_link(wa, routed, graph, raw_db, shop):
+    """H-35: with the merchant code from the shop's business QR, the page's link and the Android redirect carry mc and
+    a per-order tr, as a merchant payment (UPI apps warn on link payments to personal IDs)."""
+    raw_db.run("UPDATE ap.shops SET upi_id = 'ravi.prints@ybl', upi_mc = '7338', upi_link_enabled = true WHERE id = %s", (shop.id,))
+    _send_pdf(wa, routed, graph, "5103", caption=f"{shop.code} 2 copies both sides")
+    [did] = _draft_ids(raw_db, routed)
+    send(wa, notification(routed["pnid"], tap_message("c", did)))
+    oid, code = raw_db.one("SELECT id, short_code FROM ap.orders WHERE shop_id = %s", (shop.id,))
+    ref = "AP" + uuid.UUID(str(oid)).hex[:16].upper()
+    uri = f"upi://pay?pa=ravi.prints@ybl&pn=Test%20Shop&am=2.40&cu=INR&tn=AutoPrint%20{code}&mc=7338&tr={ref}"
+    assert wa.get(f"/v1/pay/{oid}").json()["upi_uri"] == uri
+    r = wa.get(f"/v1/pay/{oid}/open", headers={"User-Agent": ANDROID}, follow_redirects=False)
+    assert r.headers["location"].startswith("intent://" + uri[len("upi://"):] + "#Intent;scheme=upi;")
+
+
+def test_upi_qr_text_is_read_for_its_id_and_merchant_code():
+    from app.upi import parse_upi_qr
+    assert parse_upi_qr("upi://pay?pa=Shop.1@YBL&pn=A%20B&mc=5411&tr=x") == ("shop.1@ybl", "5411")
+    assert parse_upi_qr("UPI://pay?pa=shop@paytm") == ("shop@paytm", None)
+    assert parse_upi_qr("upi://pay?pa=shop@paytm&mc=0000") == ("shop@paytm", None)
+    assert parse_upi_qr("shop@paytm") is None and parse_upi_qr("upi://pay?pn=x") is None
+
+
 def test_upi_pay_uri_encodes_names_and_notes():
     from app.upi import pay_uri
     assert pay_uri("a.b@okaxis", "A & B Xerox", 650, "K2D6") == \

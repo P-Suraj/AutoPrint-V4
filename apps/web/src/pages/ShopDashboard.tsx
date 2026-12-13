@@ -314,6 +314,8 @@ function Dashboard({ shopKey: key, onSignOut }: { shopKey: string; onSignOut: ()
 
 // name@bank, the same rule as the API and the database (0024)
 const UPI_ID = /^[a-z0-9][a-z0-9._-]{1,255}@[a-z][a-z0-9]{1,63}$/;
+// The text of the shop's business UPI QR (upi://pay?pa=...&mc=...): the API keeps its UPI ID and merchant code (H-35)
+const UPI_QR = /^upi:\/\/pay\?/i;
 
 // What the shopkeeper decides: the shop's name, whether it prints in colour, and its prices. It loads by itself and
 // fails by itself: if this panel cannot load, the rest of the dashboard still works.
@@ -324,6 +326,7 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
   const [colour, setColour] = useState(true);
   const [upiId, setUpiId] = useState("");
   const [upiLink, setUpiLink] = useState(false);
+  const [upiMc, setUpiMc] = useState<string | null>(null);
   const [form, setForm] = useState<PriceForm>(emptyForm);
   const [hasPrices, setHasPrices] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -332,7 +335,7 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
 
   const show = useCallback((s: Schemas["ShopSettings"]) => {
     setName(s.shop_name); setColour(s.color_enabled);
-    setUpiId(s.upi_id ?? ""); setUpiLink(s.upi_link_enabled);
+    setUpiId(s.upi_id ?? ""); setUpiLink(s.upi_link_enabled); setUpiMc(s.upi_mc ?? null);
     setHasPrices(!!(s.bw && s.color));
     setForm(s.bw && s.color ? tablesToForm(s.bw, s.color) : emptyForm());
   }, []);
@@ -356,8 +359,8 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
     if (shopName.length < 1 || shopName.length > 80) { setError("Enter your shop's name (up to 80 characters)."); return; }
     const tables = formToTables(form, colour);
     if (!tables.ok) { setError(tables.error); return; }
-    const upi = upiId.trim().toLowerCase();
-    if (upi && !UPI_ID.test(upi)) { setError("Enter your UPI ID like name@bank, as your UPI app shows it."); return; }
+    const upi = UPI_QR.test(upiId.trim()) ? upiId.trim() : upiId.trim().toLowerCase();
+    if (upi && !UPI_QR.test(upi) && !UPI_ID.test(upi)) { setError("Enter your UPI ID like name@bank, as your UPI app shows it."); return; }
     if (upiLink && !upi) { setError("Enter your UPI ID to switch on the pay link."); return; }
     setError(null); setSaved(false); setBusy(true);
     try {
@@ -367,7 +370,7 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
     } catch (e) {
       if (e instanceof ApiError && e.code === "unauthorized") onExpired();
       else setError(e instanceof ApiError && e.code === "invalid_items" ? "These prices could not be saved. Check each price and try again."
-        : e instanceof ApiError && e.code === "invalid_request" ? "Check your UPI ID (like name@bank) and try again." : msg(e));
+        : e instanceof ApiError && e.code === "invalid_request" ? "Check your UPI ID (like name@bank) or the QR text, and try again." : msg(e));
     } finally { setBusy(false); }
   }
 
@@ -398,16 +401,19 @@ function ShopSettings({ shopKey, onSaved, onExpired }: { shopKey: string; onSave
 
           <div className="settings-top">
             <label className="field">
-              <span className="field-label">UPI ID <small>Optional. Where WhatsApp customers can pay you directly.</small></span>
-              <input type="text" value={upiId} maxLength={320} placeholder="name@bank" autoComplete="off" autoCapitalize="none" spellCheck={false}
+              <span className="field-label">UPI ID <small>Optional. Your business UPI ID, or the text of your shop's business QR.</small></span>
+              <input type="text" value={upiId} maxLength={320} placeholder="name@bank or upi://pay?..." autoComplete="off" autoCapitalize="none" spellCheck={false}
                      onChange={(e) => { touched(); setUpiId(e.target.value); }} />
+              <span className="field-note">{upiMc
+                ? `Business UPI ID (merchant code ${upiMc}). Pay links to it are allowed by UPI apps.`
+                : "GPay and Paytm warn customers about pay links to a personal UPI ID. Scan your shop's business QR with a QR reader and paste its text here."}</span>
             </label>
             <div className="field">
               <Segmented label="Pay link on WhatsApp" value={upiLink ? "on" : "off"} onChange={(v) => { touched(); setUpiLink(v === "on"); }}
                          options={[{ value: "off", label: "Pay at the counter" }, { value: "on", label: "Also send a UPI pay link" }]} />
               <span className="field-note">{upiLink
                 ? "After a customer confirms on WhatsApp, they also get a link to pay you the price by UPI, with their pickup code in the note. Paying that way is optional; AutoPrint does not check it, so look in your UPI app."
-                : "Customers pay at the counter."}</span>
+                : "Customers pay at the counter, or scan your QR there. Switch the link on only after a ₹1 test payment opens your UPI app with no warning."}</span>
             </div>
           </div>
 
