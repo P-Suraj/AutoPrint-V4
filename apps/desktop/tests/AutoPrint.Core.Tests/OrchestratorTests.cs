@@ -75,7 +75,7 @@ public class OrchestratorTests
     [InlineData(FakeScenario.RejectsButOrphan, RunKind.Uncertain, "engine_failed_but_job_in_spooler")]
     public async Task Every_failure_mode_ends_in_the_right_outcome(FakeScenario scenario, RunKind kind, string reason)
     {
-        using var rig = new Rig(scenario, wait: TimeSpan.FromMilliseconds(400));
+        using var rig = new Rig(scenario, wait: TimeSpan.FromMilliseconds(1500));   // the fake job leaves the queue by 300 ms
         var res = await rig.Orchestrator.RunOnceAsync(default);
         Assert.Equal(kind, res.Kind);
         Assert.Equal(reason, res.Reason);

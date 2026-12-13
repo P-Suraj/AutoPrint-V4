@@ -16,6 +16,8 @@ import secrets
 import threading
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
+IST = timezone(timedelta(hours=5, minutes=30))  # India has no daylight saving; ZoneInfo needs tzdata on Windows
 from contextlib import asynccontextmanager
 from typing import Optional
 from uuid import UUID, uuid4
@@ -25,7 +27,7 @@ import psycopg2
 from fastapi import APIRouter, FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from app import schemas as s
@@ -83,9 +85,19 @@ def run_maintenance_once(db: Database, storage: Storage) -> dict:
     deleted, failed = delete_due_documents(db, storage)
     held_expired, held_failed = ik.expire_held(db, storage)
     drafts_expired, drafts_failed = ik.expire_drafts(db, storage)
+    pilot_rollup(db)
     return {**swept, "documents_deleted": deleted, "documents_failed": failed,
             "held_expired": held_expired, "held_failed": held_failed,
             "drafts_expired": drafts_expired, "drafts_failed": drafts_failed}
+
+
+def pilot_rollup(db: Database) -> None:
+    """Sum finished days into ap.pilot_daily (migration 0025, G-50). One row read when there is nothing to do, so it
+    rides on the existing sweeps instead of needing a schedule. A failure never stops the caller."""
+    try:
+        db.call("pilot_rollup", None)
+    except Exception as exc:                      # also before 0025 is applied: the function does not exist yet
+        log.warning("pilot rollup skipped: %s", type(exc).__name__)
 
 
 def delete_due_documents(db: Database, storage: Storage, limit: int = 100) -> tuple[int, int]:
@@ -508,6 +520,7 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 delete_due_documents(db, storage, limit=10)   # at most once a minute, a few objects
                 ik.expire_due(db, storage, limit=10)          # held WhatsApp files and drafts past their time (H-25, H-26):
                                                               # one cheap query, the expiry only when something is due
+                pilot_rollup(db)                              # yesterday's pilot numbers, once a day (G-50)
             except Exception as exc:                          # cleanup is retried later; the shop's queue must still arrive
                 log.error("cleanup after poll failed: %s", type(exc).__name__)
         wake = waker.channel(res["shop_code"])
@@ -721,6 +734,30 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                          upi_id=upi_id if show else None, total_paise=total if show else None,
                          upi_uri=upi.pay_uri(upi_id, res["shop_name"], total, res["pickup_code"]) if show else None)
 
+    @app.get("/v1/pay/{order_id}/open", include_in_schema=False)
+    def pay_open(order_id: str, request: Request):
+        """The link in the WhatsApp reply (H-34): one tap on Android goes straight to the UPI app chooser with the
+        amount and the "AutoPrint <code>" note filled in, with no page and no second Pay tap. Anything else (iPhone,
+        a computer, the link switched off, a closed or unknown order) is sent to the pay page, which explains itself.
+        Only a daily count of taps per shop is kept (ap.pilot_counters, G-50): nothing about the customer or the order."""
+        limit(request, "pay-page", 60, 600)
+        if not upi.is_link_preview(request.headers.get("user-agent", "")):
+            try:
+                db.call("pilot_count_order", str(uuid.UUID(order_id)), "upi_link_open")
+            except Exception:                      # a bad id, or 0025 not applied yet: the tap must still go through
+                pass
+        page = upi.pay_page(settings.web_base_url or "", order_id)          # "" base: a path on this same site
+        headers = {"Cache-Control": "no-store"}
+        if upi.opens_upi_app_directly(request.headers.get("user-agent", "")):
+            try:
+                res = db.call("order_pay_info", str(uuid.UUID(order_id)))
+            except ValueError:
+                res = None
+            if res and res.get("result") == "ok" and res["open"] and res.get("upi_id") and res.get("total_paise"):
+                uri = upi.pay_uri(res["upi_id"], res["shop_name"], res["total_paise"], res["pickup_code"])
+                return RedirectResponse(upi.android_intent(uri, page), status_code=302, headers=headers)
+        return RedirectResponse(page, status_code=302, headers=headers)
+
     @app.get("/v1/intake/whatsapp", include_in_schema=False)
     def whatsapp_verify(request: Request):
         """Meta's webhook check: echo hub.challenge when hub.verify_token is ours."""
@@ -771,6 +808,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                         out = intake.tap(channel[0], m.message_id, m.sender, m.button_id)
                     elif m.type == "text":
                         out = intake.text(channel[0], m.message_id, m.sender, m.text, channel_shop=channel[1])
+                    elif m.type == "document" and ik.is_word_file(m.mime_type, m.file_name):
+                        out = intake.ignore(channel[0], m.message_id, "word_file", reply=ik.TEXT_WORD)
                     elif m.type != "document" or (m.mime_type or "").split(";")[0].strip().lower() != "application/pdf" \
                             or not m.media_id:
                         out = intake.ignore(channel[0], m.message_id, "not_pdf" if m.type == "document" else f"type_{m.type}"[:40],
@@ -999,6 +1038,20 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         except psycopg2.DataError:
             raise ApiException("invalid_request") from None
         return tz
+
+    @app.get("/v1/internal/pilot", include_in_schema=False)
+    def pilot_days(days: int = 35, recompute: bool = False, x_maintenance_token: str = Header("")):
+        """Founder: the daily pilot numbers (migration 0025), oldest first, for the last ?days=N India days (max 366).
+        ?recompute=true sums those days again first (after a fix, or to include a day not yet summed). Read-only
+        otherwise. Counts and times only; no customer data."""
+        require_maintenance_token(x_maintenance_token)
+        days = max(1, min(days, 366))
+        today = datetime.now(IST).date()
+        start = today - timedelta(days=days)
+        with db.statement_timeout(REPORT_STATEMENT_TIMEOUT_MS):
+            if recompute:
+                db.call("pilot_rollup", start.isoformat())
+            return db.call("pilot_days", start.isoformat(), today.isoformat())
 
     @app.get("/v1/internal/report/{shop_code}", include_in_schema=False)
     def shop_report(shop_code: str, hours: int = 24, days: Optional[int] = None, tz: str = "Asia/Kolkata",

@@ -2,8 +2,12 @@
 # Output: dist\AutoPrintSetup-<version>.exe and dist\AutoPrintSetup-<version>.exe.sha256.txt, plus a copy named
 # dist\AutoPrintSetup.exe: the fixed name the shop dashboard asks GitHub Releases for in its download link.
 # Needs: .NET 8 SDK, Inno Setup 6 (ISCC.exe), and the portable SumatraPDF 3.6.1 at apps\desktop\src\AutoPrint.Desktop\tools\SumatraPDF.exe
-param([string]$Version = "4.0.6")
+param([string]$Version = "")
 $ErrorActionPreference = "Stop"
+if (-not $Version) {   # default: the version in AutoPrint.Desktop.csproj, the one place it is set
+  [xml]$csproj = Get-Content (Join-Path $PSScriptRoot "..\src\AutoPrint.Desktop\AutoPrint.Desktop.csproj")
+  $Version = ($csproj.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+}
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { $env:PATH += ";$env:ProgramFiles\dotnet" }
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..\..")
 $proj = Join-Path $root "apps\desktop\src\AutoPrint.Desktop"

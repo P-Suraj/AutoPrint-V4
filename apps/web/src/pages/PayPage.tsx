@@ -1,4 +1,5 @@
-// The optional "Pay ₹X" page a WhatsApp customer opens after Confirm (H-33). The button opens their UPI app with the
+// The optional "Pay ₹X" page (H-33). Since H-34 an Android phone usually skips it: the WhatsApp link
+// (/v1/pay/<id>/open) opens the UPI app directly and lands here only when no app takes it; iPhones always land here. The button opens their UPI app with the
 // shop's UPI ID, the price and the pickup code as the note. When no app opens (iPhone, the browser inside WhatsApp),
 // the same payment is offered as a UPI ID to copy and a QR code to scan from the UPI app's gallery. Paying here is
 // optional and AutoPrint records nothing: the shopkeeper sees the money in their own UPI app.

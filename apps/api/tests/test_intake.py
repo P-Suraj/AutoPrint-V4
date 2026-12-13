@@ -340,7 +340,7 @@ def test_non_pdf_and_statuses_are_ignored_and_recorded(wa, channel, graph, raw_d
     assert send(wa, payload).status_code == 200
     assert graph.calls == [] and orders_of(raw_db, shop) == []
     got = raw_db.rows("SELECT message_id, result, reason FROM ap.intake_messages WHERE channel_id = %s ORDER BY message_id", (channel["id"],))
-    assert got == [("wamid.img1", "ignored", "type_image"), ("wamid.text1", "ignored", "type_text"), ("wamid.word1", "ignored", "not_pdf")]
+    assert got == [("wamid.img1", "ignored", "type_image"), ("wamid.text1", "ignored", "type_text"), ("wamid.word1", "ignored", "word_file")]
     assert raw_db.one("SELECT count(*) FROM ap.intake_messages m WHERE m::text LIKE '%%secret body%%'") == 0
 
 
@@ -1182,6 +1182,22 @@ def test_non_pdf_and_bad_pdf_replies(wa, routed, graph, raw_db, shop):
                            "We couldn't open this PDF. Please send another PDF."]
 
 
+def test_word_file_gets_save_as_pdf_steps_and_is_counted(wa, routed, graph, raw_db, shop):
+    """H-34: PDF only for the pilot. A Word file (by type, or by name when the type is generic) gets save-as-PDF steps;
+    another kind of document keeps the plain PDF-only reply. Each is recorded, so Word files can be counted."""
+    docx = pdf_message("5010", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    doc = pdf_message("5011", mime="application/octet-stream")
+    doc["document"]["filename"] = "Assignment 3.DOC"
+    xls = pdf_message("5012", mime="application/vnd.ms-excel")
+    xls["document"]["filename"] = "marks.xls"
+    assert send(wa, notification(routed["pnid"], docx, doc, xls)).status_code == 200
+    word = ("Word files can't be printed yet. Please save it as a PDF and send that.\n"
+            "Word app: File > Save As > PDF. Google Docs: File > Download > PDF.")
+    assert said(graph) == [word, word, "We can only print PDF files. Please send your file as a PDF."]
+    assert raw_db.one("SELECT count(*) FROM ap.intake_messages WHERE channel_id = %s AND reason = 'word_file'", (routed["id"],)) == 2
+    assert orders_of(raw_db, shop) == [] and graph.files.get("5010") is None
+
+
 def test_held_pdf_then_code_gives_a_draft_summary_not_a_job(wa, routed, graph, raw_db, shop):
     msg = _send_pdf(wa, routed, graph, "5008")
     assert said(graph) == ["Got your PDF. Which shop? Send the code from the poster (like ABC123)."]
@@ -1345,7 +1361,7 @@ def test_confirm_adds_the_optional_upi_pay_link_only_when_the_shop_switched_it_o
     assert send(wa, notification(routed["pnid"], tap_message("c", did))).status_code == 200
     oid, code = raw_db.one("SELECT id, short_code FROM ap.orders WHERE shop_id = %s", (shop.id,))
     assert said(graph)[-1] == (f"Sent to *Test Shop*. Your code is *{code}*: show it and pay at the counter.\n"
-                               f"Or pay ₹2.40 now by UPI: https://autoprint-v4.vercel.app/pay/{oid}")
+                               f"Or pay ₹2.40 now by UPI: https://autoprint-v4.vercel.app/v1/pay/{oid}/open")
     jobs = Agent(wa, shop, raw_db).poll().json()["jobs"]
     assert len(jobs) == 1 and jobs[0]["status"] == "awaiting_approval"          # paying is not waited for
 
@@ -1367,6 +1383,42 @@ def test_confirm_adds_the_optional_upi_pay_link_only_when_the_shop_switched_it_o
     for bad in (str(uuid.uuid4()), "not-an-id"):
         r = wa.get(f"/v1/pay/{bad}")
         assert r.status_code == 404 and r.json()["error"]["code"] == "order_not_found"
+
+
+ANDROID = "Mozilla/5.0 (Linux; Android 14; SM-A146B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
+IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+
+
+def test_pay_link_opens_the_upi_app_straight_from_whatsapp_on_android(wa, routed, graph, raw_db, shop):
+    """H-34: the WhatsApp link skips the page on Android: a redirect into the UPI app chooser with the amount and note
+    filled in, falling back to the pay page when no app takes it. iPhone, previews, an off link, a closed or unknown
+    order all land on the pay page."""
+    raw_db.run("UPDATE ap.shops SET upi_id = 'test.shop@okaxis', upi_link_enabled = true WHERE id = %s", (shop.id,))
+    _send_pdf(wa, routed, graph, "5102", caption=f"{shop.code} 2 copies both sides")
+    [did] = _draft_ids(raw_db, routed)
+    send(wa, notification(routed["pnid"], tap_message("c", did)))
+    oid, code = raw_db.one("SELECT id, short_code FROM ap.orders WHERE shop_id = %s", (shop.id,))
+    page = f"https://autoprint-v4.vercel.app/pay/{oid}"
+
+    def open_(ua, order=oid):
+        r = wa.get(f"/v1/pay/{order}/open", headers={"User-Agent": ua}, follow_redirects=False)
+        assert r.status_code == 302 and r.headers["cache-control"] == "no-store"
+        return r.headers["location"]
+
+    assert open_(ANDROID) == (f"intent://pay?pa=test.shop@okaxis&pn=Test%20Shop&am=2.40&cu=INR&tn=AutoPrint%20{code}"
+                              f"#Intent;scheme=upi;S.browser_fallback_url=https%3A%2F%2Fautoprint-v4.vercel.app%2Fpay%2F{oid};end")
+    assert open_(IPHONE) == page
+    assert open_("WhatsApp/2.24.25.79 A") == page                     # WhatsApp's link preview, not a person
+    raw_db.run("UPDATE ap.shops SET upi_link_enabled = false WHERE id = %s", (shop.id,))
+    assert open_(ANDROID) == page                                      # switched off: the page says pay at the counter
+    raw_db.run("UPDATE ap.shops SET upi_link_enabled = true WHERE id = %s", (shop.id,))
+    raw_db.run("UPDATE ap.orders SET status = 'cancelled' WHERE id = %s", (oid,))
+    assert open_(ANDROID) == page                                      # closed: the page says so
+    other = str(uuid.uuid4())
+    assert open_(ANDROID, other) == f"https://autoprint-v4.vercel.app/pay/{other}"
+    assert open_(ANDROID, "not-an-id") == "https://autoprint-v4.vercel.app/pay/not-an-id"
+    # pilot numbers (G-50): four taps by people on this order; WhatsApp's preview fetch is not a tap
+    assert raw_db.one("SELECT n FROM ap.pilot_counters WHERE shop_id = %s AND key = 'upi_link_open'", (shop.id,)) == 4
 
 
 def test_upi_pay_uri_encodes_names_and_notes():

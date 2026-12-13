@@ -17,11 +17,12 @@ public enum FakeScenario
 
 /// <summary>
 /// A scripted printer for tests and for trying the app without paper. It is both the engine and the spooler
-/// observer, and computes the queue state from elapsed time, so behaviour is deterministic.
+/// observer, and computes the queue state from elapsed time. With <paramref name="byLooks"/> the job instead moves one
+/// step each time the queue is looked at, so a busy or slow machine (a CI runner) cannot skip a phase between two looks.
 /// </summary>
-public sealed class FakeSpooler(FakeScenario scenario = FakeScenario.Success, int stepMs = 20) : IPrintEngine, ISpoolerObserver
+public sealed class FakeSpooler(FakeScenario scenario = FakeScenario.Success, int stepMs = 20, bool byLooks = false) : IPrintEngine, ISpoolerObserver
 {
-    private sealed record Item(int Id, string Name, int Pages, Stopwatch Clock);
+    private sealed record Item(int Id, string Name, int Pages, Stopwatch Clock) { public int Looks; }
     private readonly ConcurrentDictionary<int, Item> _jobs = new();
     private int _next;
 
@@ -58,7 +59,7 @@ public sealed class FakeSpooler(FakeScenario scenario = FakeScenario.Success, in
         var list = new List<SpoolerJobInfo>();
         foreach (var j in _jobs.Values.Where(j => j.Name.Contains(nameContains)))
         {
-            long t = j.Clock.ElapsedMilliseconds;
+            long t = byLooks ? (long)Interlocked.Increment(ref j.Looks) * stepMs - stepMs / 2 : j.Clock.ElapsedMilliseconds;
             long s = stepMs;
             switch (Scenario)
             {

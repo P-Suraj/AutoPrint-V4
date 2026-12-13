@@ -1,11 +1,13 @@
 """Optional "Pay ₹X" UPI link to the shop's own UPI ID (decision H-33).
 
 Paying this way is optional and untracked: the job never waits for it, AutoPrint never sees the payment, and paying at
-the counter stays the default. WhatsApp only makes http(s) links tappable, so the customer gets a link to a page on our
-own site (`/pay/<order id>`, apps/web/src/pages/PayPage.tsx). That page reads `GET /v1/pay/<order id>` each time, so a
-shop that switches the link off, or a closed order, shows no UPI button; its button opens the UPI app with `upi_uri`,
-and when no app opens (iPhone, in-app browsers) it offers the UPI ID to copy and a QR of the same link. The order id is
-a random UUID known only to the customer and the shop.
+the counter stays the default. WhatsApp only makes http(s) links tappable, so the customer gets a link to our own API
+(`/v1/pay/<order id>/open`, H-34). On Android that answers with a redirect straight into the UPI app chooser (an
+`intent://` link), so one tap in WhatsApp opens GPay/PhonePe/Paytm with the amount and note filled in. Everywhere else
+(iPhone, computers, a shop that switched the link off, a closed order), and on Android when no UPI app can take it, the
+customer lands on the page `/pay/<order id>` (apps/web/src/pages/PayPage.tsx): it reads `GET /v1/pay/<order id>` each
+time, its button opens the UPI app with `upi_uri`, and it offers the UPI ID to copy and a QR of the same link. The order
+id is a random UUID known only to the customer and the shop.
 """
 from __future__ import annotations
 
@@ -23,5 +25,31 @@ def pay_uri(upi_id: str, payee: str, paise: int, pickup_code: str) -> str:
             f"&am={paise // 100}.{paise % 100:02d}&cu=INR&tn={quote('AutoPrint ' + pickup_code, safe='')}")
 
 
+def pay_page(base_url: str, order_id: str) -> str:
+    """The web page with the Pay button, the UPI ID to copy and the QR (the fallback, and the iPhone route)."""
+    return f"{base_url.rstrip('/')}/pay/{quote(order_id, safe='-')}"
+
+
 def pay_link(base_url: str, order_id: str) -> str:
-    return f"{base_url.rstrip('/')}/pay/{order_id}"
+    """The link the WhatsApp reply carries: one tap opens the UPI app on Android, the pay page elsewhere (H-34)."""
+    return f"{base_url.rstrip('/')}/v1/pay/{order_id}/open"
+
+
+def android_intent(upi_uri: str, fallback_url: str) -> str:
+    """The same upi://pay link as an Android intent:// URL. Chrome (and browsers built on it) hands it to the UPI app
+    chooser; when no installed app can take it, the browser opens `fallback_url` instead of an error page."""
+    assert upi_uri.startswith("upi://")
+    return (f"intent://{upi_uri[len('upi://'):]}#Intent;scheme=upi;"
+            f"S.browser_fallback_url={quote(fallback_url, safe='')};end")
+
+
+def opens_upi_app_directly(user_agent: str) -> bool:
+    """An Android phone's browser, not WhatsApp's own link-preview fetcher (whose user agent starts "WhatsApp/")."""
+    ua = user_agent or ""
+    return "Android" in ua and not ua.startswith("WhatsApp")
+
+
+def is_link_preview(user_agent: str) -> bool:
+    """A program fetching the link to draw a preview (WhatsApp, Facebook, a crawler), not a person tapping it."""
+    ua = (user_agent or "").strip().lower()
+    return not ua or ua.startswith("whatsapp") or any(w in ua for w in ("facebookexternalhit", "bot", "crawler", "spider", "preview"))

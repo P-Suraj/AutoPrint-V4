@@ -44,6 +44,8 @@ public partial class MainWindow : Window
     private Guid? _confirmRetry;
     private readonly HashSet<string> _openOrders = new();              // orders whose files are shown one by one ("View files")
     private string? _notice;
+    private string? _updateTo;                                         // a newer released version, shown as a quiet message (UpdateCheck)
+    private static readonly System.Net.Http.HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(30) };
     private DateTimeOffset _noticeAt, _shiftedAt, _pairExpires;
     private bool _pairing, _pairOffline, _toldAboutTray;
     private string _finishedShown = "";
@@ -98,7 +100,35 @@ public partial class MainWindow : Window
         if (_live && !_toldAboutTray) { _toldAboutTray = true; App.Current.Notify("AutoPrint is still running. New print requests will still arrive. To stop it, right-click this icon and choose Quit."); }
     }
 
-    public void Start() => _ = RunAsync(_cts.Token);
+    public void Start() { _ = RunAsync(_cts.Token); if (_live) _ = WatchForUpdatesAsync(_cts.Token); }
+
+    /// <summary>Asks GitHub (never the AutoPrint server) whether a newer AutoPrint was released: 2 minutes after start,
+    /// then every 12 hours. Only shows a message with a Download button; it never installs anything by itself.</summary>
+    private async Task WatchForUpdatesAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(UpdateCheck.FirstAfter, ct);
+            while (!ct.IsCancellationRequested)
+            {
+                var newer = UpdateCheck.NewerThan(_version, await UpdateCheck.LatestTagAsync(UpdateHttp, ct));
+                if (newer is not null && newer != _updateTo)
+                {
+                    _updateTo = newer;
+                    App.Log($"update available {newer}");
+                    Render();
+                }
+                await Task.Delay(UpdateCheck.Every, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void OpenDownload()
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(UpdateCheck.DownloadUrl) { UseShellExecute = true }); }
+        catch (Exception ex) { Notice("Could not open the browser. Download the new version from autoprint-v4.vercel.app/download. (" + ex.GetType().Name + ")"); }
+    }
     public void Stop() => _cts.Cancel();
     public bool IsPrinting => _state.Current is not null;
     public void WakeAgent() => _agent?.Wake();
@@ -530,6 +560,9 @@ public partial class MainWindow : Window
             Add("run", "Err", (job is null ? "A request was not printed. " : $"Order {job.OrderShortCode} ({job.DocumentName}) was not printed. ") + f.Both,
                 "OK", () => { _failedRun = null; Render(); });
         }
+        if (_updateTo is { } up && s.Current is null)
+            Add("update", "Info", $"AutoPrint {up} is ready. When the shop is quiet, download it and install it over this one: your shop connection and printer settings are kept.",
+                "Download", OpenDownload);
         if (_notice is { } n) Add("notice", "Info", n, "OK", () => { _notice = null; Render(); });
         return list;
     }

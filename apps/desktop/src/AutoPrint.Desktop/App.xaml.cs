@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,7 +12,10 @@ namespace AutoPrint.Desktop;
 
 public partial class App : Application
 {
-    public const string Version = "4.0.9";
+    /// <summary>This program's version, as set in AutoPrint.Desktop.csproj (or by build.ps1 -Version).</summary>
+    public static readonly string Version =
+        typeof(App).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "0.0.0";
     private SingleInstance? _single;
     private System.Windows.Forms.NotifyIcon? _tray;
     private MainWindow? _window;

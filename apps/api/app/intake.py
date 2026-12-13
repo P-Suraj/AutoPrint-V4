@@ -81,6 +81,18 @@ TEXT_NO_SHOP = "Send the shop code from the poster (like ABC123), then your PDF.
 TEXT_SEND_PDF = "Send your PDF to print at *{shop}*."
 TEXT_HELD = "Got your PDF. Which shop? Send the code from the poster (like ABC123)."
 TEXT_NOT_PDF = "We can only print PDF files. Please send your file as a PDF."
+# PDF only for the pilot (H-34): a Word file gets save-as-PDF steps, and is recorded as "word_file" so the founder can
+# count how often it happens (SELECT count(*) FROM ap.intake_messages WHERE reason = 'word_file').
+TEXT_WORD = ("Word files can't be printed yet. Please save it as a PDF and send that.\n"
+             "Word app: File > Save As > PDF. Google Docs: File > Download > PDF.")
+WORD_MIME_TYPES = frozenset({"application/msword",
+                             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"})
+
+
+def is_word_file(mime_type: Optional[str], file_name: Optional[str]) -> bool:
+    """A Word document by its type or, when the phone sent no useful type, by its name (.doc, .docx)."""
+    mime = (mime_type or "").split(";")[0].strip().lower()
+    return mime in WORD_MIME_TYPES or (file_name or "").strip().lower().endswith((".doc", ".docx"))
 TEXT_SENT = "Sent to *{shop}*. Your code is *{code}*: show it and pay at the counter."
 TEXT_PAY_LINK = "Or pay {amount} now by UPI: {link}"      # only when the shop switched the UPI link on (H-33)
 TEXT_ALREADY = "Already sent to *{shop}*. Your code is *{code}*."

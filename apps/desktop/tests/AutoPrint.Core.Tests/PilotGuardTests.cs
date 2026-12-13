@@ -279,7 +279,7 @@ public class PageRangeGuardTests
         using var rig = new Rig(pages: 12);
         rig.Api.NextClaim = Rig.NewClaim(pages: 12) with { Options = new PrintOptions(1, false, false, "1-4, 9") };
         var res = await rig.Orchestrator.RunOnceAsync(default);
-        Assert.Equal(RunKind.Completed, res.Kind);
+        Assert.True(res.Kind == RunKind.Completed, $"expected Completed, got {res.Kind} ({res.Reason}, {res.Detail})");
         Assert.Equal("1x,monochrome,simplex,fit,paper=a4,1-4,9", SumatraEngine.SettingsFor(rig.Spooler.Submitted.Single().Options));
         Assert.Equal(5, rig.Spooler.Submitted.Single().ExpectedPages);
     }
@@ -320,7 +320,7 @@ public class WaitingJobTests
     /// <summary>One request printed into a queue that never empties (printer off): it ends "uncertain".</summary>
     private static async Task<(Rig Rig, Claim Claim, WaitingJobs Guard)> StuckAsync()
     {
-        var rig = new Rig(FakeScenario.StuckInQueue, wait: TimeSpan.FromMilliseconds(250));
+        var rig = new Rig(FakeScenario.StuckInQueue, wait: TimeSpan.FromMilliseconds(1000));   // also the wait of the "print again" job (400 ms)
         var claim = rig.Api.NextClaim!;
         var res = await rig.Orchestrator.RunOnceAsync(default);
         Assert.Equal((RunKind.Uncertain, "still_in_queue_when_wait_ended"), (res.Kind, res.Reason));
