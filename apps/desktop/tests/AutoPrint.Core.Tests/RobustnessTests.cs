@@ -198,7 +198,7 @@ public class OrchestratorRobustnessTests
     [InlineData(FakeScenario.PaperOut)]
     public async Task No_document_remains_after_any_outcome(FakeScenario scenario)
     {
-        using var rig = new Rig(scenario, wait: TimeSpan.FromMilliseconds(200));
+        using var rig = new Rig(scenario, wait: TimeSpan.FromMilliseconds(1000));
         await rig.Orchestrator.RunOnceAsync(default);
         Assert.Empty(Directory.GetFileSystemEntries(rig.WorkDir));
     }

@@ -100,8 +100,10 @@ public sealed class Rig : IDisposable
     public PrintOrchestrator Orchestrator { get; }
     public List<Activity> Activities { get; } = [];
 
-    public Rig(FakeScenario scenario = FakeScenario.Success, TimeSpan? wait = null, int copies = 1, int pages = 3, string printer = "Test Printer", int stepMs = 20)
+    public Rig(FakeScenario scenario = FakeScenario.Success, TimeSpan? wait = null, int copies = 1, int pages = 3, string printer = "Test Printer", int stepMs = 100)
     {
+        // 100 ms a step: a healthy fake job shows PRINTING for 300 ms. At 20 ms (60 ms) GitHub's slower runner missed that
+        // phase between two queue checks and three tests ended Uncertain (desktop-check runs 49077237331, 49078142656).
         Spooler = new FakeSpooler(scenario, stepMs: stepMs);
         Journal = new Journal(Path.Combine(Dir, "journal.db"));
         Orchestrator = MakeOrchestrator(wait);

@@ -276,9 +276,7 @@ public class PageRangeGuardTests
     [Fact]
     public async Task A_valid_range_still_prints_and_reaches_the_engine_unchanged()
     {
-        // stepMs 200: the fake job shows PRINTING for 600 ms instead of 60 ms. With 20 ms a slower machine (GitHub's
-        // runner, run 49077237331) could miss the PRINTING phase between two queue checks and end Uncertain.
-        using var rig = new Rig(pages: 12, stepMs: 200);
+        using var rig = new Rig(pages: 12);
         rig.Api.NextClaim = Rig.NewClaim(pages: 12) with { Options = new PrintOptions(1, false, false, "1-4, 9") };
         var res = await rig.Orchestrator.RunOnceAsync(default);
         Assert.True(res.Kind == RunKind.Completed, $"expected Completed, got {res.Kind} ({res.Reason}, {res.Detail})");
@@ -322,7 +320,7 @@ public class WaitingJobTests
     /// <summary>One request printed into a queue that never empties (printer off): it ends "uncertain".</summary>
     private static async Task<(Rig Rig, Claim Claim, WaitingJobs Guard)> StuckAsync()
     {
-        var rig = new Rig(FakeScenario.StuckInQueue, wait: TimeSpan.FromMilliseconds(250));
+        var rig = new Rig(FakeScenario.StuckInQueue, wait: TimeSpan.FromMilliseconds(1000));   // also the wait of the "print again" job (400 ms)
         var claim = rig.Api.NextClaim!;
         var res = await rig.Orchestrator.RunOnceAsync(default);
         Assert.Equal((RunKind.Uncertain, "still_in_queue_when_wait_ended"), (res.Kind, res.Reason));
