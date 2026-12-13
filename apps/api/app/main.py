@@ -25,7 +25,7 @@ import psycopg2
 from fastapi import APIRouter, FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from app import schemas as s
@@ -721,6 +721,25 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                          upi_id=upi_id if show else None, total_paise=total if show else None,
                          upi_uri=upi.pay_uri(upi_id, res["shop_name"], total, res["pickup_code"]) if show else None)
 
+    @app.get("/v1/pay/{order_id}/open", include_in_schema=False)
+    def pay_open(order_id: str, request: Request):
+        """The link in the WhatsApp reply (H-34): one tap on Android goes straight to the UPI app chooser with the
+        amount and the "AutoPrint <code>" note filled in, with no page and no second Pay tap. Anything else (iPhone,
+        a computer, the link switched off, a closed or unknown order) is sent to the pay page, which explains itself.
+        Nothing is recorded."""
+        limit(request, "pay-page", 60, 600)
+        page = upi.pay_page(settings.web_base_url or "", order_id)          # "" base: a path on this same site
+        headers = {"Cache-Control": "no-store"}
+        if upi.opens_upi_app_directly(request.headers.get("user-agent", "")):
+            try:
+                res = db.call("order_pay_info", str(uuid.UUID(order_id)))
+            except ValueError:
+                res = None
+            if res and res.get("result") == "ok" and res["open"] and res.get("upi_id") and res.get("total_paise"):
+                uri = upi.pay_uri(res["upi_id"], res["shop_name"], res["total_paise"], res["pickup_code"])
+                return RedirectResponse(upi.android_intent(uri, page), status_code=302, headers=headers)
+        return RedirectResponse(page, status_code=302, headers=headers)
+
     @app.get("/v1/intake/whatsapp", include_in_schema=False)
     def whatsapp_verify(request: Request):
         """Meta's webhook check: echo hub.challenge when hub.verify_token is ours."""
@@ -771,6 +790,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                         out = intake.tap(channel[0], m.message_id, m.sender, m.button_id)
                     elif m.type == "text":
                         out = intake.text(channel[0], m.message_id, m.sender, m.text, channel_shop=channel[1])
+                    elif m.type == "document" and ik.is_word_file(m.mime_type, m.file_name):
+                        out = intake.ignore(channel[0], m.message_id, "word_file", reply=ik.TEXT_WORD)
                     elif m.type != "document" or (m.mime_type or "").split(";")[0].strip().lower() != "application/pdf" \
                             or not m.media_id:
                         out = intake.ignore(channel[0], m.message_id, "not_pdf" if m.type == "document" else f"type_{m.type}"[:40],
