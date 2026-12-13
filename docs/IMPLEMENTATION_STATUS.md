@@ -752,3 +752,12 @@ Built on top of the H-34 commit.
 - DECISIONS: there was no duplicate number: H-34 was the same line on both branches and H-35 existed once. Instead the merchant-code references in code and docs were retagged from H-34 to H-35 (the merchant-UPI decision); the direct-open references stay H-34. `contracts/openapi.json` and `schema.d.ts` regenerated (`scripts/export_openapi.py`, `npm run gen:client`).
 - **Checked on this PC (Windows 11, PostgreSQL 17 port 55432), once each:** `pytest supabase/tests` **100 passed**; `pytest apps/api/tests` **355 passed, 5 skipped**; `npx vitest run` **106 passed**; `tsc --noEmit` clean; `npm run build` OK; `dotnet build ... AutoPrint.Desktop -c Release` 0 warnings 0 errors; `dotnet test ... AutoPrint.Core.Tests` **201 passed, 7 skipped**.
 - **Not verified:** CI (Actions off); real phones; migrations 0024-0026 on the live database.
+
+## 13 December 2026: released (founder's OK in chat)
+
+- CI green: `desktop-check` run 49078887535 on 157c005 (founder confirmed in the browser; API showed `completed success`).
+- `main` 13b1fd4 -> 6cb0eb1 (merge of PR #1, `pilot/finalize`) -> 62b03a8 (merge of `upi-merchant-direct`); pushed. Vercel production deployment Ready (42 s build, `npx vercel ls --prod`).
+- `scripts/ap_remote.py migrate`: "Applied now: 2: 0025_pilot_daily, 0026_shop_upi_merchant_code. The database now has 26 updates." (0024 was already applied on 4 Dec.)
+- Tag `v4.1.0` on 62b03a8 pushed; `release-desktop` builds the installer (result below when checked).
+- Tooling gotcha: `scripts/ap_remote.py` reads `.env` next to its own repo root; run it from `F:\Projects\AutoPrint-V4`, not from a worktree (a worktree copy fails with FileNotFoundError). Unauthenticated GitHub API is 60 requests/hour per address: polling a run every 30 s used it up; read the run page instead.
+- **Release checked (13 Dec):** release-desktop finished within ~5 min of the tag. `releases/latest` -> `v4.1.0`; `releases/latest/download/AutoPrintSetup.exe` downloads (61936953 bytes); `AutoPrintSetup-4.1.0.exe.sha256.txt` present (SHA-256 6c95623c...). `https://autoprint-v4.vercel.app/download` HTTP 200, its button points at `releases/latest/download/AutoPrintSetup.exe`. **Not verified:** installing 4.1.0 on a PC; the "update ready" notice in a running 4.0.9 app (4.0.9 has no update check, so 4.0.9 shops must reinstall from /download).

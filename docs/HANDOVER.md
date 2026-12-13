@@ -4,6 +4,7 @@ Written so work can resume in a new session with no memory of this one. Read thi
 
 ## 0. CURRENT STATE (read this first; updated 4 Dec 2026)
 
+- **13 Dec 2026: v4.1.0 RELEASED.** `main` 62b03a8 live on Vercel (PR #1 + `upi-merchant-direct` merged), migrations 0025 and 0026 applied live (26 in all), tag v4.1.0 pushed (GitHub Actions builds the installer). UPI pay link stays off per shop until the ₹1 test passes. Next: pilot day per `docs/pilot/PILOT_DAY_CHECKLIST.md` section 0. Feature freeze until 20 WhatsApp orders/day (H-35). Lines below dated 13 Dec that say "not deployed" or "STOPPED" are history.
 - **Live** (`https://autoprint-v4.vercel.app`, `main` d879c60, 4 Dec 2026): website, WhatsApp ordering Phase 1 (H-24..H-30, G-45..G-48), migrations 0001-0023, `privacy.html`; routed WhatsApp channel `a5d2102d-...` for the Meta test number. Vercel Hobby, Supabase free. GitHub Actions off. The local runner is no longer needed (founder, H-30).
 - **WhatsApp LIVE and proven (4 Dec, 11:37 IST):** first WhatsApp-to-paper print, pickup code PGSW, on the Meta test number (status file). autoprint-bot must hold the account that OWNS the number (2200677324218217 for the test number).
 - **Final-reply wording deployed** (`main` f855de9, H-32).
