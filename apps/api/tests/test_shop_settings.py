@@ -103,3 +103,24 @@ def test_upi_link_is_off_by_default_and_needs_a_valid_upi_id(client, shop, api_d
     # the database refuses the link on without an ID even if the API were bypassed
     with pytest.raises(psycopg2.errors.CheckViolation):
         raw_db.run("UPDATE ap.shops SET upi_link_enabled = true WHERE id = %s", (shop.id,))
+
+
+def test_business_qr_text_saves_the_upi_id_and_merchant_code(client, shop, api_db_url, raw_db):
+    """0026 (H-35): pasting the shop's business QR text keeps its UPI ID and merchant code; a bare UPI ID clears it."""
+    key = key_for(api_db_url, shop.code)
+    qr = "upi://pay?pa=Ravi.Prints@ybl&pn=Ravi%20Prints&mc=7338&mode=02&purpose=00"
+    r = client.post("/v1/shop/settings", headers=H(key), json={"upi_id": qr, "upi_link_enabled": True}).json()
+    assert (r["upi_id"], r["upi_mc"], r["upi_link_enabled"]) == ("ravi.prints@ybl", "7338", True)
+    # other settings and the switch leave the code alone
+    r = client.post("/v1/shop/settings", headers=H(key), json={"upi_link_enabled": False}).json()
+    assert (r["upi_id"], r["upi_mc"]) == ("ravi.prints@ybl", "7338")
+    # a QR without a (valid) mc saves the ID with no code; a QR with no valid pa is refused
+    r = client.post("/v1/shop/settings", headers=H(key), json={"upi_id": "upi://pay?pa=ravi@okaxis&mc=12ab"}).json()
+    assert (r["upi_id"], r["upi_mc"]) == ("ravi@okaxis", None)
+    for bad in ("upi://pay?pn=Ravi", "upi://pay?pa=ravi", "upi://pay?pa=ravi%20x@ybl"):
+        assert err(client.post("/v1/shop/settings", headers=H(key), json={"upi_id": bad})) == "invalid_request", bad
+    client.post("/v1/shop/settings", headers=H(key), json={"upi_id": qr})
+    r = client.post("/v1/shop/settings", headers=H(key), json={"upi_id": "other@okaxis"}).json()
+    assert (r["upi_id"], r["upi_mc"]) == ("other@okaxis", None)                 # a new bare ID drops the old code
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        raw_db.run("UPDATE ap.shops SET upi_mc = '12' WHERE id = %s", (shop.id,))

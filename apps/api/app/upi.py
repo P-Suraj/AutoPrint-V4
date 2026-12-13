@@ -12,17 +12,42 @@ id is a random UUID known only to the customer and the shop.
 from __future__ import annotations
 
 import re
-from urllib.parse import quote
+from typing import Optional
+from urllib.parse import parse_qs, quote
 
 
 # name@bank: the same rule as the CHECK on ap.shops.upi_id (0024), lower case after the API trims and lowers it
 UPI_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,255}@[a-z][a-z0-9]{1,63}")
 
 
-def pay_uri(upi_id: str, payee: str, paise: int, pickup_code: str) -> str:
-    """upi://pay link with payee, amount and a note the shopkeeper sees in their UPI app ("AutoPrint PGSW")."""
-    return (f"upi://pay?pa={quote(upi_id, safe='@._-')}&pn={quote(payee[:50], safe='')}"
-            f"&am={paise // 100}.{paise % 100:02d}&cu=INR&tn={quote('AutoPrint ' + pickup_code, safe='')}")
+# merchant category code from a business QR's "mc" parameter: 4 digits (the same rule as ap.shops.upi_mc, 0026)
+MC_RE = re.compile(r"[0-9]{4}")
+
+
+def pay_uri(upi_id: str, payee: str, paise: int, pickup_code: str, mc: Optional[str] = None,
+            ref: Optional[str] = None) -> str:
+    """upi://pay link with payee, amount and a note the shopkeeper sees in their UPI app ("AutoPrint PGSW"). With the
+    shop's merchant code (from its business QR, H-35) it also carries mc and a transaction reference tr, as a merchant
+    payment: UPI apps block or warn on link payments to personal UPI IDs, not to merchant ones."""
+    uri = (f"upi://pay?pa={quote(upi_id, safe='@._-')}&pn={quote(payee[:50], safe='')}"
+           f"&am={paise // 100}.{paise % 100:02d}&cu=INR&tn={quote('AutoPrint ' + pickup_code, safe='')}")
+    if mc:
+        uri += f"&mc={mc}&tr={quote(ref or ('AP' + pickup_code), safe='')}"
+    return uri
+
+
+def parse_upi_qr(text: str) -> Optional[tuple[str, Optional[str]]]:
+    """(UPI ID, merchant code or None) from the text of a UPI QR ("upi://pay?pa=shop@ybl&pn=..&mc=5411.."), or None
+    when the text is not a UPI QR with a valid pa. A malformed mc is dropped (the ID alone still works)."""
+    t = (text or "").strip()
+    if not t.lower().startswith("upi://pay?"):
+        return None
+    q = parse_qs(t.split("?", 1)[1], keep_blank_values=False)
+    pa = (q.get("pa") or [""])[0].strip().lower()
+    if not UPI_ID_RE.fullmatch(pa):
+        return None
+    mc = (q.get("mc") or [""])[0].strip()
+    return pa, (mc if MC_RE.fullmatch(mc) and mc != "0000" else None)
 
 
 def pay_page(base_url: str, order_id: str) -> str:

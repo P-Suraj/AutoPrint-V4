@@ -1606,6 +1606,18 @@
             "description": "WhatsApp customers also get an optional Pay link to upi_id",
             "title": "Upi Link Enabled",
             "type": "boolean"
+          },
+          "upi_mc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Merchant category code from the shop's business QR (4 digits), or null. Set by sending the QR's text (upi://pay?pa=...&mc=...) as upi_id",
+            "title": "Upi Mc"
           }
         },
         "required": [
@@ -1618,7 +1630,7 @@
       },
       "ShopSettingsUpdate": {
         "additionalProperties": false,
-        "description": "Every field is optional: what is left out stays as it is. Prices are sent as both tables together.\nupi_id \"\" removes the UPI ID (and switches the link off).",
+        "description": "Every field is optional: what is left out stays as it is. Prices are sent as both tables together.\nupi_id \"\" removes the UPI ID (and switches the link off). upi_id may also be the text of the shop's business UPI QR\n(upi://pay?pa=...&mc=...): its UPI ID and merchant code are saved (H-35).",
         "properties": {
           "bw": {
             "anyOf": [

@@ -256,11 +256,14 @@ class ShopSettings(Strict):
     color: Optional[RateTable] = None
     upi_id: Optional[str] = Field(default=None, description="The shop's UPI ID (name@bank), or null")
     upi_link_enabled: bool = Field(default=False, description="WhatsApp customers also get an optional Pay link to upi_id")
+    upi_mc: Optional[str] = Field(default=None, description="Merchant category code from the shop's business QR (4 digits), "
+                                  "or null. Set by sending the QR's text (upi://pay?pa=...&mc=...) as upi_id")
 
 
 class ShopSettingsUpdate(Strict):
     """Every field is optional: what is left out stays as it is. Prices are sent as both tables together.
-    upi_id "" removes the UPI ID (and switches the link off)."""
+    upi_id "" removes the UPI ID (and switches the link off). upi_id may also be the text of the shop's business UPI QR
+    (upi://pay?pa=...&mc=...): its UPI ID and merchant code are saved (H-35)."""
     shop_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     color_enabled: Optional[bool] = None
     bw: Optional[RateTable] = None

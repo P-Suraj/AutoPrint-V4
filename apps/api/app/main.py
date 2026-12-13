@@ -649,7 +649,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                               rate_card_version=res.get("rate_card_version") if rules else None,
                               bw=s.RateTable(**rules["bw"]) if rules else None,
                               color=s.RateTable(**rules["color"]) if rules else None,
-                              upi_id=res.get("upi_id"), upi_link_enabled=bool(res.get("upi_link_enabled")))
+                              upi_id=res.get("upi_id"), upi_link_enabled=bool(res.get("upi_link_enabled")),
+                              upi_mc=res.get("upi_mc"))
 
     @shop.get("/settings", response_model=s.ShopSettings, operation_id="shopSettings")
     def shop_settings(x_shop_key: str = Header(...)):
@@ -674,9 +675,13 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 raise ApiException("invalid_items") from None
         if body.upi_id is not None or body.upi_link_enabled is not None:
             upi_id = None if body.upi_id is None else body.upi_id.strip().lower()
-            if upi_id and not UPI_ID_RE.fullmatch(upi_id):
-                raise ApiException("invalid_request")
-            check(db.call("shop_upi_update", sha256_hex(x_shop_key), upi_id, body.upi_link_enabled))
+            qr = upi.parse_upi_qr(body.upi_id) if upi_id and upi_id.startswith("upi://") else None
+            if qr:                        # the text of the shop's business QR: its UPI ID and merchant code (H-35, 0026)
+                check(db.call("shop_upi_update", sha256_hex(x_shop_key), qr[0], body.upi_link_enabled, qr[1] or ""))
+            else:
+                if upi_id and not UPI_ID_RE.fullmatch(upi_id):
+                    raise ApiException("invalid_request")
+                check(db.call("shop_upi_update", sha256_hex(x_shop_key), upi_id, body.upi_link_enabled))
         return shop_settings_view(check(db.call("shop_settings_update", sha256_hex(x_shop_key), name, body.color_enabled, rules)))
 
     @shop.get("/pair/{pair_code}", response_model=s.ShopPairLookup, operation_id="shopPairLookup")
@@ -717,6 +722,10 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
                 return None
         return bytes(body)
 
+    def _pay_ref(order_id: str) -> str:
+        """The tr reference of a merchant pay link: unique per order, short, letters and digits only."""
+        return "AP" + uuid.UUID(order_id).hex[:16].upper()
+
     @app.get("/v1/pay/{order_id}", response_model=s.PayInfo, operation_id="payInfo", responses=ERR, tags=["customer"])
     def pay_info(order_id: str, request: Request, response: Response):
         """What the optional "Pay ₹X" page shows (H-33): the shop, the pickup code and, only while the shop has its
@@ -732,7 +741,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
         show = bool(res["open"] and upi_id and total)
         return s.PayInfo(shop_name=res["shop_name"], pickup_code=res["pickup_code"], open=res["open"],
                          upi_id=upi_id if show else None, total_paise=total if show else None,
-                         upi_uri=upi.pay_uri(upi_id, res["shop_name"], total, res["pickup_code"]) if show else None)
+                         upi_uri=upi.pay_uri(upi_id, res["shop_name"], total, res["pickup_code"], res.get("upi_mc"), _pay_ref(oid))
+                         if show else None)
 
     @app.get("/v1/pay/{order_id}/open", include_in_schema=False)
     def pay_open(order_id: str, request: Request):
@@ -754,7 +764,8 @@ def create_app(settings: Optional[Settings] = None, *, contract_only: bool = Fal
             except ValueError:
                 res = None
             if res and res.get("result") == "ok" and res["open"] and res.get("upi_id") and res.get("total_paise"):
-                uri = upi.pay_uri(res["upi_id"], res["shop_name"], res["total_paise"], res["pickup_code"])
+                uri = upi.pay_uri(res["upi_id"], res["shop_name"], res["total_paise"], res["pickup_code"], res.get("upi_mc"),
+                                  _pay_ref(order_id))
                 return RedirectResponse(upi.android_intent(uri, page), status_code=302, headers=headers)
         return RedirectResponse(page, status_code=302, headers=headers)
 

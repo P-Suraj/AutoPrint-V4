@@ -42,7 +42,7 @@ describe("UPI pay link on the shop dashboard", () => {
   it("is off by default: pay at the counter is chosen and saving sends no UPI ID and the link off", async () => {
     await open(settings());
     expect(choice("Pay at the counter").checked).toBe(true);
-    expect(screen.getByText("Customers pay at the counter.")).toBeTruthy();
+    expect(screen.getByText(/^Customers pay at the counter, or scan your QR there/)).toBeTruthy();
     await save();
     expect(saveSettings.mock.calls[0][1]).toMatchObject({ upi_id: "", upi_link_enabled: false });
   });
@@ -64,6 +64,17 @@ describe("UPI pay link on the shop dashboard", () => {
     expect(saveSettings.mock.calls[0][1]).toMatchObject({ upi_id: "ravi.prints@okaxis", upi_link_enabled: true });
     expect(await screen.findByText("Saved")).toBeTruthy();
     expect(screen.getByText(/they also get a link to pay you the price by UPI/)).toBeTruthy();
+  });
+
+  it("takes the text of a business QR as it is, and shows the merchant code once saved", async () => {
+    await open(settings());
+    saveSettings.mockImplementation(async (_key, body) => settings({ upi_id: "ravi.prints@ybl", upi_link_enabled: !!body.upi_link_enabled, upi_mc: "7338" }));
+    expect(screen.getByText(/warn customers about pay links to a personal UPI ID/)).toBeTruthy();
+    fireEvent.change(upiInput(), { target: { value: " upi://pay?pa=Ravi.Prints@ybl&pn=Ravi%20Prints&mc=7338 " } });
+    await save();
+    expect(saveSettings.mock.calls[0][1]).toMatchObject({ upi_id: "upi://pay?pa=Ravi.Prints@ybl&pn=Ravi%20Prints&mc=7338" });
+    expect(screen.getByText(/merchant code 7338/)).toBeTruthy();
+    expect(upiInput().value).toBe("ravi.prints@ybl");
   });
 
   it("shows a saved UPI ID and the link as they are", async () => {
