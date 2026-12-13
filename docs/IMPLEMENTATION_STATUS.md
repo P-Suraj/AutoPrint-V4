@@ -734,3 +734,12 @@ Built on top of the H-34 commit.
 - **Per-shop switch:** the existing `upi_link_enabled` (off by default, H-33) is the switch; the rule is that it stays off for a shop until a ₹1 test from a real phone opens the UPI app with no warning (RUNBOOK). Pay at the counter, by scanning the shop's QR, is the fallback and the default.
 - **Checked:** Python `pytest -q -p no:cacheprovider` **448 passed, 5 skipped** (PostgreSQL 17); web `npx vitest run` **106 passed**, `tsc --noEmit` clean, `npm run build` OK.
 - **Not verified:** that a small-merchant ID from PhonePe Business / Paytm for Business / GPay for Business, with mc and tr, opens without a warning in every app (one developer report says PhonePe still blocked some merchant IDs). Only a real ₹1 test proves it. Note: `apps/web/package-lock.json` resolves from registry.npmmirror.com; cloud sessions had to rewrite it to registry.npmjs.org temporarily to install.
+
+## 13 December 2026, evening: `upi-merchant-direct` rebased onto PR #1 (local branch, not pushed)
+
+- Founder pushed `upi-merchant-direct` (2 commits on `main` 13b1fd4). Its first commit 45e4629 has the same patch id as 456d214 already in PR #1, so the rebase dropped it; only the merchant-code commit was carried (now 862f2bc on top of de7eca3).
+- Conflicts resolved: `test_migrate_endpoint.py` (newest is now `0026_shop_upi_merchant_code`, test drops `ap.shop_upi_update(text, text, boolean, text)`), `HANDOVER.md` and this file (both sides kept).
+- Migration renamed `0025_shop_upi_merchant_code.sql` -> `0026_shop_upi_merchant_code.sql` (0025 is `pilot_daily`). Neither is applied live, so no applied migration was edited.
+- DECISIONS: there was no duplicate number: H-34 was the same line on both branches and H-35 existed once. Instead the merchant-code references in code and docs were retagged from H-34 to H-35 (the merchant-UPI decision); the direct-open references stay H-34. `contracts/openapi.json` and `schema.d.ts` regenerated (`scripts/export_openapi.py`, `npm run gen:client`).
+- **Checked on this PC (Windows 11, PostgreSQL 17 port 55432), once each:** `pytest supabase/tests` **100 passed**; `pytest apps/api/tests` **355 passed, 5 skipped**; `npx vitest run` **106 passed**; `tsc --noEmit` clean; `npm run build` OK; `dotnet build ... AutoPrint.Desktop -c Release` 0 warnings 0 errors; `dotnet test ... AutoPrint.Core.Tests` **201 passed, 7 skipped**.
+- **Not verified:** CI (Actions off); real phones; migrations 0024-0026 on the live database.
